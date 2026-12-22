@@ -33,7 +33,7 @@ func main() {
 
 Stream Code connects directly to Stream's hosted production API (no local backend needed).
 
-  Fastest (Stream CLI, instant guest app with $5 free credit):
+  Fastest (Stream CLI, instant guest app with $1 free credit):
     curl -fsSL https://getstream.io/cli.sh | bash
     getstream init --guest && getstream env --target web
     go run .

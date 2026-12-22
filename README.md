@@ -6,15 +6,16 @@ Open-source multi-model Go terminal coding agent running on [Stream Agents](http
 
 ## Quick Start
 
-Runs directly against Stream's hosted production API. One key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
+Requires Go 1.25+. Connects directly to Stream's hosted production API (no local backend needed). One key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
 
 ```bash
+git clone https://github.com/GetStream/stream-code-go && cd stream-code-go
 curl -fsSL https://getstream.io/cli.sh | bash
 getstream init --guest && getstream env --target web
 go run .
 ```
 
-`getstream init --guest` creates a live hosted app with $5 in free Agents credit (no account required; run `getstream claim` later to keep it). Prefer the web UI? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), copy `.env.example` to `.env`, and add your keys.
+`getstream init --guest` creates a live hosted app with $1 in free Agents credit and no account required (choose `3` to skip optional editor skills; run `getstream claim` later to keep the app). Prefer the web UI? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), copy `.env.example` to `.env`, and add your keys.
 
 Run on your own Go package (edits an isolated temp copy unless `-inplace` is set):
 
