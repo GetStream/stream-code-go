@@ -1,0 +1,6 @@
+name: stream-code-orchestrator
+description: Stream Code multi-model Go terminal coding agent with Agent, Ask, Plan, and Multitask Orchestrator modes powered by Stream Agents.
+tools:
+  - name: orchestrator
+    loading: full
+    tools: [spawn_subagents, list_files, read_file, write_file, run_go_test]
