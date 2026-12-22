@@ -6,18 +6,33 @@ Open-source multi-model Go terminal coding agent running on [Stream Agents](http
 
 ## Quick Start
 
-Requires Go 1.25+. Connects directly to Stream's hosted production API (no local backend needed). One key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
+Requires **Go 1.25+**. No local backend to run: this CLI connects directly to Stream's hosted production API, where one key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
+
+### 1. Clone the repo
 
 ```bash
 git clone https://github.com/GetStream/stream-code-go && cd stream-code-go
-curl -fsSL https://getstream.io/cli.sh | bash
-getstream init --guest && getstream env --target web
+```
+
+### 2. Get API keys into `.env`
+
+Use the Stream CLI to create a free hosted guest app ($1 Agents credit, no account required) and generate `.env`:
+
+```bash
+curl -fsSL https://getstream.io/cli.sh | bash   # install Stream CLI (open a new terminal if `getstream` is not found)
+getstream init --guest                          # create a hosted Stream app (pick 3 to skip editor skills)
+getstream env --target web                      # write STREAM_API_KEY and STREAM_API_SECRET into .env
+```
+
+*(Prefer the web dashboard? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), run `cp .env.example .env`, and paste your `STREAM_API_KEY` and `STREAM_API_SECRET`. Run `getstream claim` anytime to keep a guest app.)*
+
+### 3. Start Stream Code
+
+```bash
 go run .
 ```
 
-`getstream init --guest` creates a live hosted app with $1 in free Agents credit and no account required (choose `3` to skip optional editor skills; run `getstream claim` later to keep the app). Prefer the web UI? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), copy `.env.example` to `.env`, and add your keys.
-
-Run on your own Go package (edits an isolated temp copy unless `-inplace` is set):
+This opens the TUI on `./challenge` (a small Go package with concurrency bugs to try it out). To run on your own Go package instead:
 
 ```bash
 go run . -dir ./path/to/pkg -inplace
