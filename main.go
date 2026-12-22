@@ -25,10 +25,26 @@ func main() {
 	startModel := flag.String("model", "anthropic/claude-opus-5-6", "initial active model")
 	startMode := flag.String("mode", string(modeAgent), "initial mode: agent, ask, plan, or multitask")
 	startApproval := flag.String("approval", string(approvalManual), "edit approval policy: manual or auto")
-	routerURL := flag.String("router", "", "Stream Agents router URL (empty uses STREAM_ACCELERATION_URL or hosted Stream)")
-	appID := flag.String("app", "", "local noauth app ID (empty uses API key auth)")
 	plain := flag.Bool("plain", false, "run a headless smoke test and exit")
 	flag.Parse()
+
+	if os.Getenv("STREAM_ACCELERATION_URL") == "" && (os.Getenv("STREAM_API_KEY") == "" || os.Getenv("STREAM_API_SECRET") == "") {
+		fmt.Fprint(os.Stderr, `Missing STREAM_API_KEY / STREAM_API_SECRET.
+
+Stream Code connects directly to Stream's hosted production API (no local backend needed).
+
+  Fastest (Stream CLI, instant guest app with $5 free credit):
+    curl -fsSL https://getstream.io/cli.sh | bash
+    getstream init --guest && getstream env --target web
+    go run .
+
+  Or via Dashboard:
+    1. Sign up free: https://dashboard.getstream.io/signup/
+    2. cp .env.example .env  (paste your App Key & Secret)
+    3. go run .
+`)
+		os.Exit(1)
+	}
 
 	ws, err := openWorkspace(*dir, *inPlace)
 	if err != nil {
@@ -40,7 +56,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	backend := stream.Backend{URL: *routerURL, AppID: *appID}
+	backend := stream.Backend{}
 
 	initMode := parseAgentMode(*startMode)
 	initApproval := parseApprovalPolicy(*startApproval)

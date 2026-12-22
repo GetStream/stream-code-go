@@ -2,5 +2,6 @@ stream-code-go
 .env
 .env.*
 !.env.example
+.stream/
 agent/orchestrator/.agent_sync
 agent/worker/.agent_sync

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,20 +20,21 @@ import (
 )
 
 type modelOption struct {
-	ID       string
-	Label    string
-	Provider string
-	Color    string
+	ID            string
+	Label         string
+	Provider      string
+	Color         string
+	ContextWindow int64
 }
 
 var availableModels = []modelOption{
-	{ID: "anthropic/claude-opus-5-6", Label: "Claude Opus 5.6", Provider: "Anthropic", Color: "#E07A5F"},
-	{ID: "openai/gpt-6.3-astra", Label: "GPT-6.3 Astra", Provider: "OpenAI", Color: "#10B981"},
-	{ID: "gemini/gemini-4-neon", Label: "Gemini 4 Neon", Provider: "Google", Color: "#60A5FA"},
-	{ID: "xai/grok-4.7", Label: "Grok 4.7", Provider: "xAI", Color: "#C084FC"},
-	{ID: "deepseek/DeepSeek-V4.1-Flash-1214", Label: "DeepSeek V4.1", Provider: "Open Weights", Color: "#38BDF8"},
-	{ID: "baseten/moonshotai/Kimi-K3.1-Pro", Label: "Kimi K3.1 Pro", Provider: "Open Weights", Color: "#F59E0B"},
-	{ID: "gemma/gemma-4-26B-A4B-it", Label: "Gemma 4 26B", Provider: "Open · Free GPU", Color: "#34D399"},
+	{ID: "anthropic/claude-opus-5-6", Label: "Claude Opus 5.6", Provider: "Anthropic", Color: "#E07A5F", ContextWindow: 1_000_000},
+	{ID: "openai/gpt-6.3-astra", Label: "GPT-6.3 Astra", Provider: "OpenAI", Color: "#10B981", ContextWindow: 1_050_000},
+	{ID: "gemini/gemini-4-neon", Label: "Gemini 4 Neon", Provider: "Google", Color: "#60A5FA", ContextWindow: 1_048_576},
+	{ID: "xai/grok-4.7", Label: "Grok 4.7", Provider: "xAI", Color: "#C084FC", ContextWindow: 500_000},
+	{ID: "deepseek/DeepSeek-V4.1-Flash-1214", Label: "DeepSeek V4.1", Provider: "Open Weights", Color: "#38BDF8", ContextWindow: 1_048_576},
+	{ID: "baseten/moonshotai/Kimi-K3.1-Pro", Label: "Kimi K3.1 Pro", Provider: "Open Weights", Color: "#F59E0B", ContextWindow: 1_048_576},
+	{ID: "gemma/gemma-4-26B-A4B-it", Label: "Gemma 4 26B", Provider: "Open · Free GPU", Color: "#34D399", ContextWindow: 256_000},
 }
 
 func modelByID(id string) modelOption {
@@ -43,16 +45,24 @@ func modelByID(id string) modelOption {
 	}
 	parts := strings.SplitN(id, "/", 2)
 	if len(parts) == 2 {
-		return modelOption{ID: id, Label: parts[1], Provider: parts[0], Color: "#94A3B8"}
+		return modelOption{ID: id, Label: parts[1], Provider: parts[0], Color: "#94A3B8", ContextWindow: 256_000}
 	}
-	return modelOption{ID: id, Label: id, Provider: "Model", Color: "#94A3B8"}
+	return modelOption{ID: id, Label: id, Provider: "Model", Color: "#94A3B8", ContextWindow: 256_000}
 }
 
 type subagentTask struct {
-	Role     string `json:"role" schema:"short role name, e.g. coder, reviewer, or auditor"`
-	Model    string `json:"model" schema:"provider/model routed by Stream Agents, e.g. anthropic/claude-opus-5-6, openai/gpt-6.2-sol, gemini/gemini-4-neon, or xai/grok-4.7"`
+	Role     string `json:"role" schema:"short label for this subagent (default 'general', or a custom agent name from agent/agents/)"`
+	Model    string `json:"model" schema:"provider/model routed by Stream Agents, e.g. anthropic/claude-opus-5-6, openai/gpt-6.3-astra, gemini/gemini-4-neon, deepseek/DeepSeek-V4.1-Flash-1214, or gemma/gemma-4-26B-A4B-it"`
 	Prompt   string `json:"prompt" schema:"concise task instructions for this subagent"`
-	ReadOnly bool   `json:"read_only" schema:"true for read-only reviewers/auditors, false for the coder that edits files"`
+	ReadOnly bool   `json:"read_only" schema:"true for read-only research/review, false for a subagent that edits files"`
+}
+
+type customSubagent struct {
+	Name         string
+	Description  string
+	DefaultModel string
+	ReadOnly     *bool
+	Instructions string
 }
 
 type subagentResult struct {
@@ -72,11 +82,45 @@ type skillInfo struct {
 }
 
 type connectorInfo struct {
-	ID       string
-	Name     string
-	Kind     string
-	Auth     string
-	Custom   bool
+	ID     string
+	Name   string
+	Kind   string
+	Auth   string
+	Custom bool
+}
+
+type modelUsageRow struct {
+	ID                string
+	Label             string
+	Requests          int64
+	InputTokens       int64
+	CachedInputTokens int64
+	OutputTokens      int64
+	CostMicros        int64
+	IsHelper          bool
+}
+
+type contextSnapshot struct {
+	SessionID         string
+	ActiveModel       string
+	RouterModel       string
+	ContextWindow     int64
+	ContextTruncated  bool
+	SkillsCount       int
+	ToolsCount        int
+	ConnectorsCount   int
+	Requests          int64
+	CurrentPrompt     int64
+	CurrentInst       int64
+	CurrentToolDefs   int64
+	CurrentMessages   int64
+	CurrentToolUse    int64
+	TotalInput        int64
+	TotalCachedInput  int64
+	TotalOutput       int64
+	TotalCostMicros   int64
+	Models            []modelUsageRow
+	Err               string
 }
 
 type agentMode string
@@ -90,18 +134,18 @@ const (
 
 type modeOption struct {
 	ID    agentMode
+	Icon  string
 	Label string
 	Short string
 	Desc  string
 	Color string
-	Bg    string
 }
 
 var availableModes = []modeOption{
-	{ID: modeAgent, Label: "Agent", Short: "● Agent", Desc: "Single-agent direct coding (read, edit, test)", Color: "#E2E8F0", Bg: "#1E293B"},
-	{ID: modeAsk, Label: "Ask", Short: "○ Ask (read-only)", Desc: "Read-only codebase Q&A (no file edits or commands)", Color: "#E0F2FE", Bg: "#0E7490"},
-	{ID: modePlan, Label: "Plan", Short: "◈ Plan (read-only)", Desc: "Read-only exploration & step-by-step plan before edits", Color: "#FEF3C7", Bg: "#B45309"},
-	{ID: modeMultitask, Label: "Multitask", Short: "✦ Multitask", Desc: "Parallel cross-provider Orchestrator subagents", Color: "#F5F3FF", Bg: "#6D28D9"},
+	{ID: modeAgent, Icon: "●", Label: "Agent", Short: "● Agent", Desc: "Single-agent direct coding (read, edit, test)", Color: "#38BDF8"},
+	{ID: modeAsk, Icon: "○", Label: "Ask (read-only)", Short: "○ Ask", Desc: "Read-only codebase Q&A (no file edits or commands)", Color: "#22D3EE"},
+	{ID: modePlan, Icon: "◈", Label: "Plan (read-only)", Short: "◈ Plan", Desc: "Read-only exploration & step-by-step plan before edits", Color: "#FBBF24"},
+	{ID: modeMultitask, Icon: "✦", Label: "Multitask", Short: "✦ Multitask", Desc: "Parallel cross-provider Orchestrator subagents", Color: "#C084FC"},
 }
 
 func modeByID(id agentMode) modeOption {
@@ -193,10 +237,11 @@ type runtimeEngine struct {
 	approval   approvalPolicy
 	session    *agents.Session
 	sessionID  string
-	apiClient  *acceleration.ClientWithResponses
-	skills     []skillInfo
-	connectors []connectorInfo
-	batchSeq   int
+	apiClient    *acceleration.ClientWithResponses
+	skills       []skillInfo
+	connectors   []connectorInfo
+	customAgents map[string]customSubagent
+	batchSeq     int
 }
 
 func newRuntimeEngine(backend stream.Backend, agentDir string, ws *workspace, startModel string, startMode agentMode, startApproval approvalPolicy, emit func(uiEvent)) *runtimeEngine {
@@ -262,6 +307,7 @@ func (e *runtimeEngine) Start(ctx context.Context) error {
 	}
 
 	conns := fetchConnectors(ctx, apiClient, "")
+	customAgents := loadCustomSubagents(filepath.Join(e.agentDir, "agents"))
 
 	orchID := fmt.Sprintf("sc-orch-%d", time.Now().UnixNano())
 	pipeline := stream.Accelerated(stream.Config{
@@ -286,8 +332,8 @@ func (e *runtimeEngine) Start(ctx context.Context) error {
 
 	modelCopy := e.model
 	sess, err := orch.Chat(ctx, agents.SessionOptions{
-		AgentID:   orchID,
-		Incognito: true,
+		AgentID: orchID,
+		Title:   "Stream Code",
 		ModelOverwrites: &acceleration.ModelOverwrites{
 			Llm: &modelCopy,
 		},
@@ -302,6 +348,7 @@ func (e *runtimeEngine) Start(ctx context.Context) error {
 	e.apiClient = apiClient
 	e.skills = syncedSkills
 	e.connectors = conns
+	e.customAgents = customAgents
 	e.mu.Unlock()
 
 	go e.pumpOrchestratorEvents(sess)
@@ -335,6 +382,107 @@ func (e *runtimeEngine) Skills() []skillInfo {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]skillInfo(nil), e.skills...)
+}
+
+// FetchContext reads live server-side session state and token breakdown
+// (GET /v1/agents/sessions/{id} and GET /v1/agents/sessions/{id}/tokens).
+func (e *runtimeEngine) FetchContext(ctx context.Context) contextSnapshot {
+	e.mu.Lock()
+	cli := e.apiClient
+	sid := e.sessionID
+	activeModel := e.model
+	skillsCount := len(e.skills)
+	connsCount := len(e.connectors)
+	e.mu.Unlock()
+
+	meta := modelByID(activeModel)
+	snap := contextSnapshot{
+		SessionID:       sid,
+		ActiveModel:     activeModel,
+		RouterModel:     activeModel,
+		ContextWindow:   meta.ContextWindow,
+		SkillsCount:     skillsCount,
+		ToolsCount:      5,
+		ConnectorsCount: connsCount,
+	}
+	if cli == nil || sid == "" {
+		snap.Err = "session not ready"
+		return snap
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	if gs, err := cli.GetSessionWithResponse(reqCtx, sid); err == nil && gs.JSON200 != nil {
+		if gs.JSON200.Llm != nil && *gs.JSON200.Llm != "" {
+			snap.RouterModel = *gs.JSON200.Llm
+			if m := modelByID(snap.RouterModel); m.ContextWindow > 0 {
+				snap.ContextWindow = m.ContextWindow
+			}
+		}
+		if gs.JSON200.ContextTruncated != nil {
+			snap.ContextTruncated = *gs.JSON200.ContextTruncated
+		}
+	}
+
+	tokResp, err := cli.GetSessionTokensWithResponse(reqCtx, sid)
+	if err != nil {
+		snap.Err = err.Error()
+		return snap
+	}
+	if tokResp.JSON200 == nil {
+		snap.Err = fmt.Sprintf("HTTP %d from /tokens", tokResp.StatusCode())
+		return snap
+	}
+
+	tok := tokResp.JSON200
+	snap.Requests = tok.Requests
+	snap.TotalInput = tok.InputTokens
+	snap.TotalCachedInput = tok.CachedInputTokens
+	snap.TotalOutput = tok.OutputTokens
+	snap.TotalCostMicros = tok.CostMicros
+
+	var chosen *acceleration.ModelTokens
+	for i := range tok.Models {
+		m := &tok.Models[i]
+		fullID := m.Provider + "/" + m.Model
+		isHelper := (m.Label != nil && *m.Label != "") || (m.InputParts.ToolDefinitions == 0 && fullID != snap.RouterModel && fullID != snap.ActiveModel)
+		label := fullID
+		if m.Label != nil && *m.Label != "" {
+			label = *m.Label + " (" + fullID + ")"
+		}
+		snap.Models = append(snap.Models, modelUsageRow{
+			ID:                fullID,
+			Label:             label,
+			Requests:          m.Requests,
+			InputTokens:       m.InputTokens,
+			CachedInputTokens: m.CachedInputTokens,
+			OutputTokens:      m.OutputTokens,
+			CostMicros:        m.CostMicros,
+			IsHelper:          isHelper,
+		})
+		if fullID == snap.RouterModel || fullID == snap.ActiveModel {
+			chosen = m
+		} else if chosen == nil && !isHelper && m.Requests > 0 {
+			chosen = m
+		}
+	}
+
+	if chosen != nil && chosen.Requests > 0 {
+		snap.CurrentPrompt = chosen.InputTokens / chosen.Requests
+		snap.CurrentInst = chosen.InputParts.Instructions / chosen.Requests
+		snap.CurrentToolDefs = chosen.InputParts.ToolDefinitions / chosen.Requests
+		snap.CurrentMessages = chosen.InputParts.Messages / chosen.Requests
+		snap.CurrentToolUse = chosen.InputParts.ToolUse / chosen.Requests
+	} else if tok.Requests > 0 {
+		snap.CurrentPrompt = tok.InputTokens / tok.Requests
+		snap.CurrentInst = tok.InputParts.Instructions / tok.Requests
+		snap.CurrentToolDefs = tok.InputParts.ToolDefinitions / tok.Requests
+		snap.CurrentMessages = tok.InputParts.Messages / tok.Requests
+		snap.CurrentToolUse = tok.InputParts.ToolUse / tok.Requests
+	}
+
+	return snap
 }
 
 func fetchConnectors(ctx context.Context, cli *acceleration.ClientWithResponses, query string) []connectorInfo {
@@ -451,20 +599,37 @@ func (e *runtimeEngine) SendPrompt(ctx context.Context, text string) error {
 	e.mu.Lock()
 	sess := e.session
 	curMode := e.mode
+	curModel := e.model
 	e.mu.Unlock()
 	if sess == nil {
 		return errors.New("session not ready")
 	}
-	modeHeader := "[MODE: AGENT]\n"
+	modeTag := "AGENT"
 	switch curMode {
 	case modeAsk:
-		modeHeader = "[MODE: ASK_READ_ONLY]\n"
+		modeTag = "ASK_READ_ONLY"
 	case modePlan:
-		modeHeader = "[MODE: PLAN_READ_ONLY]\n"
+		modeTag = "PLAN_READ_ONLY"
 	case modeMultitask:
-		modeHeader = "[MODE: MULTITASK_ORCHESTRATOR]\n"
+		modeTag = "MULTITASK_ORCHESTRATOR"
 	}
-	_, err := sess.Responses.Create(ctx, modeHeader+text)
+	meta := modelByID(curModel)
+	extra := ""
+	e.mu.Lock()
+	if len(e.customAgents) > 0 {
+		var names []string
+		for _, ca := range e.customAgents {
+			if ca.Description != "" {
+				names = append(names, ca.Name+" ("+ca.Description+")")
+			} else {
+				names = append(names, ca.Name)
+			}
+		}
+		extra = " | CUSTOM_AGENTS: " + strings.Join(names, ", ")
+	}
+	e.mu.Unlock()
+	header := fmt.Sprintf("[MODE: %s | ACTIVE_MODEL: %s (%s)%s]\n", modeTag, curModel, meta.Label, extra)
+	_, err := sess.Responses.Create(ctx, header+text)
 	return err
 }
 
@@ -481,20 +646,25 @@ func (e *runtimeEngine) SwapModel(ctx context.Context, newModel string) (time.Du
 	}
 	start := time.Now()
 	modelCopy := newModel
-	if _, err := sess.Update(ctx, client.SessionUpdate{Llm: &modelCopy}); err != nil {
+	updated, err := sess.Update(ctx, client.SessionUpdate{Llm: &modelCopy})
+	if err != nil {
 		return 0, err
 	}
 	dur := time.Since(start)
+	resolved := newModel
+	if updated != nil && updated.Llm != nil && *updated.Llm != "" {
+		resolved = *updated.Llm
+	}
 
 	e.mu.Lock()
-	e.model = newModel
+	e.model = resolved
 	e.mu.Unlock()
 
 	e.emit(uiEvent{
 		Kind:      uiSwapped,
 		SessionID: sid,
 		FromModel: prev,
-		Model:     newModel,
+		Model:     resolved,
 		Duration:  dur,
 	})
 	return dur, nil
@@ -541,7 +711,7 @@ func (e *runtimeEngine) pumpOrchestratorEvents(sess *agents.Session) {
 
 func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 	_ = tools.Register(reg, "spawn_subagents",
-		"Run multiple specialist subagents in parallel on different models through Stream Agents (requires Multitask mode)",
+		"Run general-purpose or custom subagents in parallel on any routed models through Stream Agents (requires Multitask mode)",
 		func(ctx context.Context, in struct {
 			Tasks []subagentTask `json:"tasks" schema:"list of parallel subagents to spawn (each with role, model, prompt, read_only)"`
 		}) (any, error) {
@@ -550,6 +720,27 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 			}
 			if len(in.Tasks) == 0 {
 				return nil, errors.New("tasks cannot be empty")
+			}
+
+			e.mu.Lock()
+			activeModel := e.model
+			customMap := e.customAgents
+			e.mu.Unlock()
+			for i := range in.Tasks {
+				if strings.TrimSpace(in.Tasks[i].Role) == "" {
+					in.Tasks[i].Role = "general"
+				}
+				if ca, ok := customMap[strings.ToLower(strings.TrimSpace(in.Tasks[i].Role))]; ok {
+					if strings.TrimSpace(in.Tasks[i].Model) == "" && ca.DefaultModel != "" {
+						in.Tasks[i].Model = ca.DefaultModel
+					}
+					if ca.ReadOnly != nil {
+						in.Tasks[i].ReadOnly = *ca.ReadOnly
+					}
+				}
+				if strings.TrimSpace(in.Tasks[i].Model) == "" {
+					in.Tasks[i].Model = activeModel
+				}
 			}
 
 			hasWriter := false
@@ -699,11 +890,17 @@ func (e *runtimeEngine) runWorkerSubagent(ctx context.Context, batchID, idx int,
 	}
 	defer sess.Close(context.WithoutCancel(ctx))
 
-	modeLine := "You may edit production Go files (never *_test.go) and must verify with run_go_test."
+	modeLine := "You may edit production files (never *_test.go) and must verify with run_go_test."
 	if task.ReadOnly {
 		modeLine = "READ-ONLY mode: inspect files only (do not edit), and reply in 1-2 short sentences."
 	}
-	prompt := fmt.Sprintf("Role: %s.\n%s\nTask: %s", task.Role, modeLine, task.Prompt)
+	customInstr := ""
+	e.mu.Lock()
+	if ca, ok := e.customAgents[strings.ToLower(strings.TrimSpace(task.Role))]; ok && ca.Instructions != "" {
+		customInstr = "\nCustom agent instructions:\n" + ca.Instructions + "\n"
+	}
+	e.mu.Unlock()
+	prompt := fmt.Sprintf("Role: %s.\n%s%s\nTask: %s", task.Role, modeLine, customInstr, task.Prompt)
 
 	emitStep("thinking...")
 	if _, err := sess.Responses.Create(workerCtx, prompt); err != nil {
@@ -836,4 +1033,68 @@ func (e *runtimeEngine) registerWorkerTools(reg *tools.Registry, readOnly bool, 
 			emitStep(fmt.Sprintf("Bash(go test -race) -> %s", res.Summary))
 			return res, nil
 		})
+}
+
+// loadCustomSubagents loads optional user-defined subagents from agent/agents/*.md.
+// Each file may include simple YAML frontmatter (name, description, model, read_only)
+// followed by markdown instructions. When absent, the built-in general-purpose worker is used.
+func loadCustomSubagents(dir string) map[string]customSubagent {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := map[string]customSubagent{}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		ca := parseCustomSubagent(name, string(raw))
+		if ca.Name != "" {
+			out[strings.ToLower(ca.Name)] = ca
+		}
+	}
+	return out
+}
+
+func parseCustomSubagent(fallbackName, raw string) customSubagent {
+	ca := customSubagent{Name: fallbackName}
+	text := strings.TrimSpace(raw)
+	if !strings.HasPrefix(text, "---") {
+		ca.Instructions = text
+		return ca
+	}
+	rest := strings.TrimPrefix(text, "---")
+	rest = strings.TrimLeft(rest, "\r\n")
+	head, body, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		ca.Instructions = text
+		return ca
+	}
+	for _, line := range strings.Split(head, "\n") {
+		k, v, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "name":
+			if v != "" {
+				ca.Name = v
+			}
+		case "description":
+			ca.Description = v
+		case "model":
+			ca.DefaultModel = v
+		case "read_only":
+			b := strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+			ca.ReadOnly = &b
+		}
+	}
+	ca.Instructions = strings.TrimSpace(strings.TrimLeft(body, "\r\n"))
+	return ca
 }

@@ -1,30 +1,25 @@
 # Stream Code (`stream-code-go`)
 
-Open-source multi-model Go terminal coding agent powered by [Stream Agents](https://github.com/GetStream/Agents) (`github.com/GetStream/stream-agents-go`) — zero vendor SDKs.
+Open-source multi-model Go terminal coding agent running on [Stream Agents](https://github.com/GetStream/Agents) (`github.com/GetStream/stream-agents-go`). Zero vendor SDKs, no local backend to host.
 
 ![Stream Code demo](assets/demo.gif)
 
 ## Quick Start
 
-1. Get an API key & secret from [getstream.io](https://getstream.io/dashboard/) (one key routes every closed and open-weights provider).
-2. Configure `.env` and run:
+Runs directly against Stream's hosted production API. One key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
 
 ```bash
-cp .env.example .env
-# set STREAM_API_KEY and STREAM_API_SECRET in .env
+curl -fsSL https://getstream.io/cli.sh | bash
+getstream init --guest && getstream env --target web
 go run .
 ```
+
+`getstream init --guest` creates a live hosted app with $5 in free Agents credit (no account required; run `getstream claim` later to keep it). Prefer the web UI? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), copy `.env.example` to `.env`, and add your keys.
 
 Run on your own Go package (edits an isolated temp copy unless `-inplace` is set):
 
 ```bash
 go run . -dir ./path/to/pkg -inplace
-```
-
-Against a local [Stream Agents](https://github.com/GetStream/Agents) router:
-
-```bash
-STREAM_ACCELERATION_URL=http://localhost:8080 STREAM_ACCELERATION_CUSTOMER_ID=acme go run .
 ```
 
 ## Screenshots
@@ -33,9 +28,9 @@ STREAM_ACCELERATION_URL=http://localhost:8080 STREAM_ACCELERATION_CUSTOMER_ID=ac
 | --- | --- |
 | ![Modes](assets/modes.jpg) | ![Approvals](assets/approval.jpg) |
 
-| Parallel Subagents (`Multitask`) | Live Model Hot-Swap (`/model`) |
+| Parallel Subagents (`Multitask`) | Live Context & Open Models (`/context`) |
 | --- | --- |
-| ![Multitask](assets/multitask.jpg) | ![Models](assets/models.jpg) |
+| ![Multitask](assets/multitask.jpg) | ![Context](assets/context.jpg) |
 
 ## Modes (`Shift+Tab` or `/mode`)
 
@@ -44,7 +39,7 @@ STREAM_ACCELERATION_URL=http://localhost:8080 STREAM_ACCELERATION_CUSTOMER_ID=ac
 | `Agent` *(default)* | Single-agent direct coding (`read`, `edit`, `go test -race`) |
 | `Ask` | Read-only codebase Q&A |
 | `Plan` | Read-only exploration & step-by-step plan |
-| `Multitask` | Parallel cross-provider subagents (`Opus 5.6` coder + `GPT-6.3 Astra` reviewer + `Gemini 4 Neon` auditor) |
+| `Multitask` | Decomposes tasks dynamically across parallel general-purpose (or custom) subagents on any routed model |
 
 ## Commands
 
@@ -53,11 +48,12 @@ STREAM_ACCELERATION_URL=http://localhost:8080 STREAM_ACCELERATION_CUSTOMER_ID=ac
 | `/model` | Hot-swap active model mid-session (`Opus 5.6`, `GPT-6.3 Astra`, `Gemini 4`, `Grok 4.7`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Gemma 4 26B`) via `session.Update` |
 | `/mode` | Switch mode (`Agent`, `Ask`, `Plan`, `Multitask`) |
 | `/approval` | Toggle `manual` (`[y]` allow once · `[a]` auto-accept · `[n]` deny) vs `auto-accept` |
+| `/context` | Inspect live context window, prompt token split, cost & models verified by the router (`GET /v1/agents/sessions/{id}/tokens`) |
 | `/skills` | List markdown skills synced from `agent/orchestrator/skills/` via `agent.Sync()` |
 | `/mcp` | List live built-in & custom MCP/OAuth connectors (`GET /v1/agents/connectors`) |
 | `/diff` | Colorized diff of workspace changes |
 | `/test` | Run `go test -race -count=1 ./...` live |
 
-## Customize
+## Build Your Own
 
-Drop `*.md` skills into `agent/orchestrator/skills/` or bind MCP/HTTP connectors in `agent/orchestrator/agent.yaml` to turn this CLI into your own branded coding or domain agent.
+Drop `*.md` skills into `agent/orchestrator/skills/`, optional custom subagents into `agent/agents/` (a general-purpose worker is built in), or bind MCP/HTTP connectors in `agent/orchestrator/agent.yaml`. See the [Stream Agents Go Quickstart](https://getstream.io/agents/docs/quickstart/?server=go-golang).
