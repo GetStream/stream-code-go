@@ -1015,6 +1015,22 @@ func (m *cliModel) matchingSuggestions() []acSuggestion {
 					})
 				}
 			}
+		case "/theme":
+			for _, pair := range [][2]string{
+				{"light", "High-contrast colors for light terminal backgrounds"},
+				{"dark", "Colors tuned for dark terminal backgrounds"},
+			} {
+				if argQ == "" || strings.HasPrefix(pair[0], argQ) {
+					out = append(out, acSuggestion{
+						Display:      pair[0],
+						Insert:       pair[0],
+						Tag:          "cmd",
+						Desc:         pair[1],
+						ReplaceStart: tokStart,
+						ReplaceEnd:   tokEnd,
+					})
+				}
+			}
 		}
 		return out
 	}
@@ -1039,6 +1055,7 @@ func (m *cliModel) matchingSuggestions() []acSuggestion {
 		{Display: "/diff", Insert: "/diff", Tag: "cmd", Desc: "Show colorized diff of workspace changes"},
 		{Display: "/test", Insert: "/test", Tag: "cmd", Desc: "Run go test -race -count=1 ./... live"},
 		{Display: "/clear", Insert: "/clear", Tag: "cmd", Desc: "Clear transcript and start a fresh Stream Agents session"},
+		{Display: "/theme", Insert: "/theme", Tag: "cmd", Desc: "Switch color theme: light or dark (auto-detected on startup)"},
 		{Display: "/help", Insert: "/help", Tag: "cmd", Desc: "Show commands, modes, and keyboard shortcuts"},
 		{Display: "/quit", Insert: "/quit", Tag: "cmd", Desc: "Close session and exit Stream Code"},
 	}
@@ -1153,6 +1170,26 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 			}
 			return nil
 		}
+	}
+	if text == "/theme" || strings.HasPrefix(text, "/theme ") {
+		arg := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(text, "/theme")))
+		nextDark := !lipgloss.HasDarkBackground()
+		switch arg {
+		case "light":
+			nextDark = false
+		case "dark":
+			nextDark = true
+		}
+		lipgloss.SetHasDarkBackground(nextDark)
+		label := "light"
+		if nextDark {
+			label = "dark"
+		}
+		m.blocks = append(m.blocks,
+			&transcriptBlock{Kind: blockUser, Text: text},
+			&transcriptBlock{Kind: blockNotice, Text: "Switched color theme to " + label},
+		)
+		return m, nil
 	}
 	if text == "/help" {
 		m.blocks = append(m.blocks,
@@ -1354,11 +1391,11 @@ func (m *cliModel) View() string {
 
 func (m *cliModel) renderHeader(w int) string {
 	cur := modelByID(m.model)
-	streamSky := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
-	accent := lipgloss.NewStyle().Foreground(lipgloss.Color(cur.Color)).Bold(true)
-	white := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
-	sep := lipgloss.NewStyle().Foreground(lipgloss.Color("#334155")).Render("│")
+	streamSky := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
+	accent := lipgloss.NewStyle().Foreground(tc(cur.Color)).Bold(true)
+	white := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
+	sep := lipgloss.NewStyle().Foreground(tc("#334155")).Render("│")
 
 	sid := "connecting..."
 	if m.sessionID != "" {
@@ -1376,21 +1413,21 @@ func (m *cliModel) renderHeader(w int) string {
 	}
 
 	curMode := modeByID(m.mode)
-	modeCmd := lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true).Render("/mode")
-	modeVal := lipgloss.NewStyle().Foreground(lipgloss.Color(curMode.Color)).Bold(true).Render(curMode.Short)
-	appCmd := lipgloss.NewStyle().Foreground(lipgloss.Color("#F59E0B")).Bold(true).Render("/approval")
+	modeCmd := lipgloss.NewStyle().Foreground(tc("#C084FC")).Bold(true).Render("/mode")
+	modeVal := lipgloss.NewStyle().Foreground(tc(curMode.Color)).Bold(true).Render(curMode.Short)
+	appCmd := lipgloss.NewStyle().Foreground(tc("#F59E0B")).Bold(true).Render("/approval")
 	appVal := dim.Render(" ask edits")
 	if m.approval == approvalAuto {
-		appCmd = lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true).Render("/approval")
-		appVal = lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Render(" auto-accept")
+		appCmd = lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true).Render("/approval")
+		appVal = lipgloss.NewStyle().Foreground(tc("#34D399")).Render(" auto-accept")
 	}
 
 	dirLabel := middleTruncatePath(m.workDir, 33)
-	dirView := lipgloss.NewStyle().Foreground(lipgloss.Color("#E2E8F0")).Render(dirLabel)
+	dirView := lipgloss.NewStyle().Foreground(tc("#E2E8F0")).Render(dirLabel)
 	if m.sandbox {
 		dirLabel = middleTruncatePath(m.workDir, 24)
-		dirView = lipgloss.NewStyle().Foreground(lipgloss.Color("#E2E8F0")).Render(dirLabel) +
-			lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Render(" (sandbox)")
+		dirView = lipgloss.NewStyle().Foreground(tc("#E2E8F0")).Render(dirLabel) +
+			lipgloss.NewStyle().Foreground(tc("#FBBF24")).Render(" (sandbox)")
 	}
 
 	boat := renderStreamBoatLogo()
@@ -1399,16 +1436,16 @@ func (m *cliModel) renderHeader(w int) string {
 	row2 := padLeft(boat[1]+"  "+accent.Render(cur.Label)+dim.Render(" · "+sid)) +
 		sep + " " + modeCmd + "    " + modeVal + dim.Render(" · ") + appCmd + appVal
 	row3 := padLeft(boat[2]+"  "+dim.Render("dir ")+dirView) +
-		sep + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true).Render("/skills") +
+		sep + " " + lipgloss.NewStyle().Foreground(tc("#F4A261")).Bold(true).Render("/skills") +
 		dim.Render(fmt.Sprintf("  %d · ", len(m.skills))) +
-		lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("/mcp") +
+		lipgloss.NewStyle().Foreground(tc("#22C55E")).Bold(true).Render("/mcp") +
 		dim.Render(fmt.Sprintf(" %d · ", len(m.connectors))) +
-		lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("/context") +
+		lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render("/context") +
 		dim.Render(" · /help")
 
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#1769FF")).
+		BorderForeground(tc("#1769FF")).
 		Padding(0, 1).
 		Width(min(w-2, 114)).
 		Render(strings.Join([]string{row1, row2, row3}, "\n"))
@@ -1419,7 +1456,7 @@ func (m *cliModel) renderHeader(w int) string {
 // renderStreamBoatLogo draws a solid monochrome Stream boat silhouette in 3 terminal lines
 // using exact #38BDF8 (matching getstream.io) with zero gradient or jagged gaps.
 func renderStreamBoatLogo() [3]string {
-	style := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8"))
+	style := lipgloss.NewStyle().Foreground(tc("#38BDF8"))
 	lines := [3]string{
 		"    ▄█▄    ",
 		"▜█▄█████▄█▛",
@@ -1458,6 +1495,7 @@ func (m *cliModel) classifyInputRunes(r []rune) []inputTokenKind {
 		"/test":         tokCommand,
 		"/clear":        tokCommand,
 		"/new":          tokCommand,
+		"/theme":        tokCommand,
 		"/help":         tokCommand,
 		"/quit":         tokCommand,
 		"/exit":         tokCommand,
@@ -1510,15 +1548,15 @@ func (m *cliModel) classifyInputRunes(r []rune) []inputTokenKind {
 func styleForInputToken(k inputTokenKind, boldPlain bool) lipgloss.Style {
 	switch k {
 	case tokSkill:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true)
+		return lipgloss.NewStyle().Foreground(tc("#F4A261")).Bold(true)
 	case tokCommand:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
+		return lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
 	case tokModeCmd:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true)
+		return lipgloss.NewStyle().Foreground(tc("#C084FC")).Bold(true)
 	case tokFile:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC")).Bold(true)
+		return lipgloss.NewStyle().Foreground(tc("#7DD3FC")).Bold(true)
 	default:
-		st := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC"))
+		st := lipgloss.NewStyle().Foreground(tc("#F8FAFC"))
 		if boldPlain {
 			st = st.Bold(true)
 		}
@@ -1546,7 +1584,7 @@ func (m *cliModel) renderHighlightedLines(text string, width int, boldPlain bool
 		"/model": tokCommand, "/context": tokCommand, "/skills": tokCommand,
 		"/mcp": tokCommand, "/agents": tokCommand, "/diff": tokCommand,
 		"/test": tokCommand, "/clear": tokCommand, "/new": tokCommand,
-		"/help": tokCommand, "/quit": tokCommand, "/exit": tokCommand,
+		"/theme": tokCommand, "/help": tokCommand, "/quit": tokCommand, "/exit": tokCommand,
 		"/mode": tokModeCmd, "/agent": tokModeCmd, "/ask": tokModeCmd,
 		"/plan": tokModeCmd, "/multitask": tokModeCmd, "/orchestrator": tokModeCmd,
 		"/approval": tokModeCmd,
@@ -1593,7 +1631,7 @@ func (m *cliModel) renderHighlightedLines(text string, width int, boldPlain bool
 
 func (m *cliModel) renderTranscript(w int) []string {
 	var lines []string
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#64748B"))
+	dim := lipgloss.NewStyle().Foreground(tc("#64748B"))
 
 	if len(m.blocks) == 0 && !m.pickerOpen && !m.modePickerOpen {
 		scope := "live workspace (edits ask for approval)"
@@ -1601,7 +1639,7 @@ func (m *cliModel) renderTranscript(w int) []string {
 			scope = "isolated temp sandbox (source untouched)"
 		}
 		lines = append(lines, "")
-		lines = append(lines, "  "+lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render("Working dir: ")+lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render(m.workDir)+dim.Render(" · "+scope))
+		lines = append(lines, "  "+lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Render("Working dir: ")+lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render(m.workDir)+dim.Render(" · "+scope))
 		lines = append(lines, dim.Render("  Modes: Agent · Ask (read-only) · Plan (read-only) · Multitask. Press Shift+Tab or /mode to switch."))
 		lines = append(lines, dim.Render("  Type / for skills & commands, @ to reference files, Tab to autocomplete, /help for shortcuts."))
 		return lines
@@ -1611,7 +1649,7 @@ func (m *cliModel) renderTranscript(w int) []string {
 		lines = append(lines, "")
 		switch b.Kind {
 		case blockUser:
-			promptIcon := lipgloss.NewStyle().Foreground(lipgloss.Color("#E07A5F")).Bold(true).Render("❯ ")
+			promptIcon := lipgloss.NewStyle().Foreground(tc("#E07A5F")).Bold(true).Render("❯ ")
 			wrapped := m.renderHighlightedLines(b.Text, max(36, w-5), true)
 			for idx, wl := range wrapped {
 				if idx == 0 {
@@ -1622,13 +1660,13 @@ func (m *cliModel) renderTranscript(w int) []string {
 			}
 
 		case blockTool:
-			dot := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8")).Render("⏺ ")
-			lines = append(lines, " "+dot+lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(b.Text))
+			dot := lipgloss.NewStyle().Foreground(tc("#94A3B8")).Render("⏺ ")
+			lines = append(lines, " "+dot+lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Render(b.Text))
 
 		case blockBatch:
 			orch := modelByID(b.Model)
-			dot := lipgloss.NewStyle().Foreground(lipgloss.Color(orch.Color)).Bold(true).Render("⏺ ")
-			title := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true).Render("Orchestrator") +
+			dot := lipgloss.NewStyle().Foreground(tc(orch.Color)).Bold(true).Render("⏺ ")
+			title := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true).Render("Orchestrator") +
 				dim.Render(fmt.Sprintf(" (%s) · spawning %d parallel subagents across providers", orch.Label, len(b.Subagents)))
 			lines = append(lines, " "+dot+title)
 
@@ -1642,15 +1680,15 @@ func (m *cliModel) renderTranscript(w int) []string {
 				meta := modelByID(s.Model)
 				var statusGlyph string
 				if !s.Done {
-					statusGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true).Render(spinner[m.frame])
+					statusGlyph = lipgloss.NewStyle().Foreground(tc(meta.Color)).Bold(true).Render(spinner[m.frame])
 				} else if s.OK {
-					statusGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("✓")
+					statusGlyph = lipgloss.NewStyle().Foreground(tc("#22C55E")).Bold(true).Render("✓")
 				} else {
-					statusGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("#EF4444")).Bold(true).Render("✗")
+					statusGlyph = lipgloss.NewStyle().Foreground(tc("#EF4444")).Bold(true).Render("✗")
 				}
 
-				roleTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8FAFC")).Render(fmt.Sprintf("%-10s", "["+s.Role+"]"))
-				modelTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(meta.Color)).Render(fmt.Sprintf("%-15s", meta.Label))
+				roleTag := lipgloss.NewStyle().Bold(true).Foreground(tc("#F8FAFC")).Render(fmt.Sprintf("%-10s", "["+s.Role+"]"))
+				modelTag := lipgloss.NewStyle().Bold(true).Foreground(tc(meta.Color)).Render(fmt.Sprintf("%-15s", meta.Label))
 				durStr := dim.Render(fmt.Sprintf("%.1fs", s.Elapsed.Seconds()))
 
 				detail := s.Step
@@ -1661,20 +1699,20 @@ func (m *cliModel) renderTranscript(w int) []string {
 						if s.TestStatus != "PASS" {
 							col = "#EF4444"
 						}
-						badges = append(badges, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(col)).Render("go test -race "+s.TestStatus))
+						badges = append(badges, lipgloss.NewStyle().Bold(true).Foreground(tc(col)).Render("go test -race "+s.TestStatus))
 					}
 					if s.Diff != "" {
-						badges = append(badges, lipgloss.NewStyle().Foreground(lipgloss.Color("#93C5FD")).Render(s.Diff))
+						badges = append(badges, lipgloss.NewStyle().Foreground(tc("#93C5FD")).Render(s.Diff))
 					}
 					if len(badges) > 0 {
 						detail = strings.Join(badges, dim.Render(" · "))
 					} else if s.OK {
-						detail = lipgloss.NewStyle().Foreground(lipgloss.Color("#86EFAC")).Render("done")
+						detail = lipgloss.NewStyle().Foreground(tc("#86EFAC")).Render("done")
 					} else {
-						detail = lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Render("stopped")
+						detail = lipgloss.NewStyle().Foreground(tc("#F87171")).Render("stopped")
 					}
 				} else {
-					detail = lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(s.Step)
+					detail = lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Render(s.Step)
 				}
 
 				lines = append(lines, fmt.Sprintf("   %s%s %s %s %s  %s", dim.Render(branch), statusGlyph, roleTag, modelTag, detail, durStr))
@@ -1686,8 +1724,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 
 		case blockAnswer:
 			meta := modelByID(b.Model)
-			dot := lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true).Render("⏺ ")
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true).Render(meta.Label)
+			dot := lipgloss.NewStyle().Foreground(tc(meta.Color)).Bold(true).Render("⏺ ")
+			head := lipgloss.NewStyle().Foreground(tc(meta.Color)).Bold(true).Render(meta.Label)
 			if b.Duration > 0 {
 				head += dim.Render(fmt.Sprintf(" · %.1fs", b.Duration.Seconds()))
 			} else if m.busyElapsed > 0 {
@@ -1708,40 +1746,40 @@ func (m *cliModel) renderTranscript(w int) []string {
 				sid = sid[:8]
 			}
 			line := fmt.Sprintf(" ⇄ Switched model: %s → %s  %s",
-				lipgloss.NewStyle().Foreground(lipgloss.Color(from.Color)).Render(from.Label),
-				lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(to.Color)).Render(to.Label),
+				lipgloss.NewStyle().Foreground(tc(from.Color)).Render(from.Label),
+				lipgloss.NewStyle().Bold(true).Foreground(tc(to.Color)).Render(to.Label),
 				dim.Render(fmt.Sprintf("(same session %s · %.1fs)", sid, b.Duration.Seconds())),
 			)
 			lines = append(lines, line)
 
 		case blockMode:
 			opt := modeByID(b.Mode)
-			tag := lipgloss.NewStyle().Foreground(lipgloss.Color(opt.Color)).Bold(true).Render(opt.Short)
+			tag := lipgloss.NewStyle().Foreground(tc(opt.Color)).Bold(true).Render(opt.Short)
 			lines = append(lines, fmt.Sprintf(" %s  %s", tag, dim.Render(opt.Desc+" ("+b.Text+")")))
 
 		case blockApproval:
 			if b.Approval == approvalAuto {
-				tag := lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true).Render("✓ Auto-accept")
+				tag := lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true).Render("✓ Auto-accept")
 				lines = append(lines, fmt.Sprintf(" %s  %s", tag, dim.Render(b.Text)))
 			} else if b.OK {
-				tag := lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Bold(true).Render("✓ Approved")
+				tag := lipgloss.NewStyle().Foreground(tc("#FBBF24")).Bold(true).Render("✓ Approved")
 				lines = append(lines, fmt.Sprintf(" %s  %s", tag, dim.Render(b.Text)))
 			} else {
-				tag := lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Bold(true).Render("▲ Manual edits")
+				tag := lipgloss.NewStyle().Foreground(tc("#F87171")).Bold(true).Render("▲ Manual edits")
 				lines = append(lines, fmt.Sprintf(" %s  %s", tag, dim.Render(b.Text)))
 			}
 
 		case blockDiff:
-			lines = append(lines, " "+lipgloss.NewStyle().Foreground(lipgloss.Color("#60A5FA")).Bold(true).Render("⏺ Diff"))
+			lines = append(lines, " "+lipgloss.NewStyle().Foreground(tc("#60A5FA")).Bold(true).Render("⏺ Diff"))
 			for _, dl := range strings.Split(b.Text, "\n") {
 				trimmed := truncateStr(dl, max(40, w-6))
 				switch {
 				case strings.HasPrefix(dl, "+ "):
-					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(lipgloss.Color("#4ADE80")).Render(trimmed))
+					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(tc("#4ADE80")).Render(trimmed))
 				case strings.HasPrefix(dl, "- "):
-					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Render(trimmed))
+					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(tc("#F87171")).Render(trimmed))
 				case strings.HasPrefix(dl, "--- "):
-					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Bold(true).Render(trimmed))
+					lines = append(lines, "   "+lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Bold(true).Render(trimmed))
 				default:
 					lines = append(lines, "   "+dim.Render(trimmed))
 				}
@@ -1749,15 +1787,15 @@ func (m *cliModel) renderTranscript(w int) []string {
 
 		case blockTest:
 			if b.OK {
-				badge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#22C55E")).Render("✓ go test -race -count=1 ./... PASS")
+				badge := lipgloss.NewStyle().Bold(true).Foreground(tc("#22C55E")).Render("✓ go test -race -count=1 ./... PASS")
 				lines = append(lines, fmt.Sprintf(" %s  %s", badge, dim.Render(fmt.Sprintf("(%.1fs)", b.Duration.Seconds()))))
 			} else {
-				badge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#EF4444")).Render("✗ go test -race -count=1 ./... "+b.Text)
+				badge := lipgloss.NewStyle().Bold(true).Foreground(tc("#EF4444")).Render("✗ go test -race -count=1 ./... "+b.Text)
 				lines = append(lines, fmt.Sprintf(" %s  %s", badge, dim.Render(fmt.Sprintf("(%.1fs)", b.Duration.Seconds()))))
 			}
 
 		case blockSkills:
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true).Render("⏺ Skills") +
+			head := lipgloss.NewStyle().Foreground(tc("#F4A261")).Bold(true).Render("⏺ Skills") +
 				dim.Render(fmt.Sprintf(" (%d loaded)", len(b.Skills)))
 			lines = append(lines, " "+head)
 			for _, sk := range b.Skills {
@@ -1768,13 +1806,13 @@ func (m *cliModel) renderTranscript(w int) []string {
 			lines = append(lines, "   "+dim.Render("Add any *.md skill to skills/ and Stream Agents syncs it automatically."))
 
 		case blockAgents:
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true).Render("⏺ Subagents") +
+			head := lipgloss.NewStyle().Foreground(tc("#C084FC")).Bold(true).Render("⏺ Subagents") +
 				dim.Render(" (used in Multitask mode via spawn_subagents)")
 			lines = append(lines, " "+head)
-			genName := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-18s", "general"))
+			genName := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-18s", "general"))
 			lines = append(lines, "   • "+genName+dim.Render("Built-in general-purpose worker (runs on any routed model, read-only or write)"))
 			for _, ca := range b.CustomAgents {
-				cName := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render(fmt.Sprintf("%-18s", ca.Name))
+				cName := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render(fmt.Sprintf("%-18s", ca.Name))
 				desc := ca.Description
 				if desc == "" {
 					desc = "custom subagent"
@@ -1787,8 +1825,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 			lines = append(lines, "   "+dim.Render("Drop optional *.md files into agent/agents/ with frontmatter (name, description, model, read_only)."))
 
 		case blockHelp:
-			sky := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
-			white := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
+			sky := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
+			white := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true)
 			lines = append(lines, " "+sky.Render("⏺ Shortcuts & Commands"))
 			rows := [][2]string{
 				{"Tab", "Autocomplete /commands, /skills, args (/mode, /model) & @files"},
@@ -1799,14 +1837,14 @@ func (m *cliModel) renderTranscript(w int) []string {
 				{"Esc", "Cancel active generation/subagents, or dismiss menu / clear input"},
 				{"/model · /mode · /approval", "Hot-swap model, switch mode, toggle edit/command approvals"},
 				{"/context · /skills · /agents · /mcp", "Inspect context usage, skills, subagents & MCP connectors"},
-				{"/diff · /test · /clear · /quit", "Workspace diff, go test -race, fresh session, exit"},
+				{"/diff · /test · /clear · /theme · /quit", "Workspace diff, go test -race, fresh session, theme, exit"},
 			}
 			for _, row := range rows {
 				lines = append(lines, fmt.Sprintf("   %s  %s", white.Render(fmt.Sprintf("%-34s", row[0])), dim.Render(row[1])))
 			}
 
 		case blockMCP:
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("⏺ MCP & OAuth Connectors") +
+			head := lipgloss.NewStyle().Foreground(tc("#22C55E")).Bold(true).Render("⏺ MCP & OAuth Connectors") +
 				dim.Render(fmt.Sprintf(" (%d available)", len(b.Connectors)))
 			lines = append(lines, " "+head)
 			shown := b.Connectors
@@ -1818,10 +1856,10 @@ func (m *cliModel) renderTranscript(w int) []string {
 				if c.Kind == "mcp" {
 					kindCol = "#22C55E"
 				}
-				badge := lipgloss.NewStyle().Foreground(lipgloss.Color(kindCol)).Bold(true).Render(fmt.Sprintf("%-6s", "["+strings.ToUpper(c.Kind)+"]"))
-				name := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-18s", c.Name))
+				badge := lipgloss.NewStyle().Foreground(tc(kindCol)).Bold(true).Render(fmt.Sprintf("%-6s", "["+strings.ToUpper(c.Kind)+"]"))
+				name := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-18s", c.Name))
 				idStr := dim.Render(fmt.Sprintf("%-16s", c.ID))
-				authStr := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(c.Auth)
+				authStr := lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Render(c.Auth)
 				lines = append(lines, fmt.Sprintf("   %s %s %s %s", badge, name, idStr, authStr))
 			}
 			if len(b.Connectors) > len(shown) {
@@ -1833,16 +1871,16 @@ func (m *cliModel) renderTranscript(w int) []string {
 			lines = append(lines, m.renderContextBlock(b.Context, w)...)
 
 		case blockNotice:
-			lines = append(lines, " "+lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8")).Render("↺ "+b.Text))
+			lines = append(lines, " "+lipgloss.NewStyle().Foreground(tc("#94A3B8")).Render("↺ "+b.Text))
 
 		case blockError:
-			lines = append(lines, " "+lipgloss.NewStyle().Foreground(lipgloss.Color("#EF4444")).Bold(true).Render("✗ Error: "+b.Text))
+			lines = append(lines, " "+lipgloss.NewStyle().Foreground(tc("#EF4444")).Bold(true).Render("✗ Error: "+b.Text))
 		}
 	}
 
 	if m.busy && m.pendingApproval == nil && m.activeAns == nil && (len(m.blocks) == 0 || m.blocks[len(m.blocks)-1].Kind != blockBatch) {
 		cur := modelByID(m.model)
-		spin := lipgloss.NewStyle().Foreground(lipgloss.Color(cur.Color)).Bold(true).Render(spinner[m.frame])
+		spin := lipgloss.NewStyle().Foreground(tc(cur.Color)).Bold(true).Render(spinner[m.frame])
 		label := m.busyText
 		if label == "" {
 			switch m.mode {
@@ -1856,50 +1894,50 @@ func (m *cliModel) renderTranscript(w int) []string {
 				label = cur.Label + " working..."
 			}
 		}
-		elapsed := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8")).Render(fmt.Sprintf("%.1fs", m.busyElapsed.Seconds()))
+		elapsed := lipgloss.NewStyle().Foreground(tc("#94A3B8")).Render(fmt.Sprintf("%.1fs", m.busyElapsed.Seconds()))
 		lines = append(lines, "", " "+spin+" "+dim.Render(label)+"  "+elapsed+"  "+dim.Render("(Esc to cancel)"))
 	}
 	if m.swapping {
-		spin := lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Bold(true).Render(spinner[m.frame])
-		lines = append(lines, "", " "+spin+" "+lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Render("Switching model..."))
+		spin := lipgloss.NewStyle().Foreground(tc("#FACC15")).Bold(true).Render(spinner[m.frame])
+		lines = append(lines, "", " "+spin+" "+lipgloss.NewStyle().Foreground(tc("#FACC15")).Render("Switching model..."))
 	}
 
 	return lines
 }
 
 func (m *cliModel) renderPicker() string {
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
 	var rows []string
-	rows = append(rows, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8FAFC")).Render("Select Active Model (hot-swap same live session)"))
+	rows = append(rows, lipgloss.NewStyle().Bold(true).Foreground(tc("#F8FAFC")).Render("Select Active Model (hot-swap same live session)"))
 	rows = append(rows, dim.Render("↑/↓ move · Enter swap · Esc cancel"))
 	rows = append(rows, "")
 
 	for i, opt := range availableModels {
 		cursor := "  "
 		if i == m.pickerIdx {
-			cursor = lipgloss.NewStyle().Foreground(lipgloss.Color(opt.Color)).Bold(true).Render("▸ ")
+			cursor = lipgloss.NewStyle().Foreground(tc(opt.Color)).Bold(true).Render("▸ ")
 		}
-		dot := lipgloss.NewStyle().Foreground(lipgloss.Color(opt.Color)).Render("●")
-		name := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(i == m.pickerIdx).Render(fmt.Sprintf("%-18s", opt.Label))
+		dot := lipgloss.NewStyle().Foreground(tc(opt.Color)).Render("●")
+		name := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(i == m.pickerIdx).Render(fmt.Sprintf("%-18s", opt.Label))
 		prov := dim.Render(fmt.Sprintf("%-16s", opt.Provider))
 		active := ""
 		if opt.ID == m.model {
-			active = lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Render(" (active)")
+			active = lipgloss.NewStyle().Foreground(tc("#22C55E")).Render(" (active)")
 		}
 		rows = append(rows, fmt.Sprintf("%s%s %s %s%s", cursor, dot, name, prov, active))
 	}
 
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#1769FF")).
+		BorderForeground(tc("#1769FF")).
 		Padding(0, 2).
 		Render(strings.Join(rows, "\n"))
 }
 
 func (m *cliModel) renderModePicker() string {
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
 	var rows []string
-	rows = append(rows, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8FAFC")).Render("Select Mode (Shift+Tab cycles anytime)"))
+	rows = append(rows, lipgloss.NewStyle().Bold(true).Foreground(tc("#F8FAFC")).Render("Select Mode (Shift+Tab cycles anytime)"))
 	rows = append(rows, dim.Render("↑/↓ move · Enter select · Esc cancel"))
 	rows = append(rows, "")
 
@@ -1907,29 +1945,29 @@ func (m *cliModel) renderModePicker() string {
 		selected := i == m.modePickerIdx
 		cursor := "  "
 		if selected {
-			cursor = lipgloss.NewStyle().Foreground(lipgloss.Color(opt.Color)).Bold(true).Render("▸ ")
+			cursor = lipgloss.NewStyle().Foreground(tc(opt.Color)).Bold(true).Render("▸ ")
 		}
-		icon := lipgloss.NewStyle().Foreground(lipgloss.Color(opt.Color)).Bold(selected).Render(opt.Icon)
+		icon := lipgloss.NewStyle().Foreground(tc(opt.Color)).Bold(selected).Render(opt.Icon)
 		labelColor := "#CBD5E1"
 		if selected {
 			labelColor = "#FFFFFF"
 		}
-		label := lipgloss.NewStyle().Foreground(lipgloss.Color(labelColor)).Bold(selected).Render(fmt.Sprintf("%-18s", opt.Label))
+		label := lipgloss.NewStyle().Foreground(tc(labelColor)).Bold(selected).Render(fmt.Sprintf("%-18s", opt.Label))
 		descColor := "#64748B"
 		if selected {
 			descColor = "#CBD5E1"
 		}
-		desc := lipgloss.NewStyle().Foreground(lipgloss.Color(descColor)).Render(opt.Desc)
+		desc := lipgloss.NewStyle().Foreground(tc(descColor)).Render(opt.Desc)
 		active := ""
 		if opt.ID == m.mode {
-			active = lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Render(" (active)")
+			active = lipgloss.NewStyle().Foreground(tc("#22C55E")).Render(" (active)")
 		}
 		rows = append(rows, fmt.Sprintf("%s%s %s  %s%s", cursor, icon, label, desc, active))
 	}
 
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#1769FF")).
+		BorderForeground(tc("#1769FF")).
 		Padding(0, 2).
 		Render(strings.Join(rows, "\n"))
 }
@@ -1937,12 +1975,12 @@ func (m *cliModel) renderModePicker() string {
 func (m *cliModel) renderApprovalPrompt(maxW int) string {
 	req := m.pendingApproval
 	boxW := min(maxW, 92)
-	amber := lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Bold(true)
-	white := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
-	green := lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true)
-	red := lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Bold(true)
-	sky := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
+	amber := lipgloss.NewStyle().Foreground(tc("#FBBF24")).Bold(true)
+	white := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
+	green := lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true)
+	red := lipgloss.NewStyle().Foreground(tc("#F87171")).Bold(true)
+	sky := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
 
 	rows := []string{
 		amber.Render("▲ Approval Required") + dim.Render(" · ") + white.Render(req.Action),
@@ -1954,13 +1992,13 @@ func (m *cliModel) renderApprovalPrompt(maxW int) string {
 			txt := truncateStr(pl, max(24, boxW-8))
 			switch {
 			case strings.HasPrefix(pl, "+ "):
-				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(lipgloss.Color("#4ADE80")).Render(txt))
+				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(tc("#4ADE80")).Render(txt))
 			case strings.HasPrefix(pl, "- "):
-				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Render(txt))
+				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(tc("#F87171")).Render(txt))
 			case strings.HasPrefix(pl, "$ "):
 				rows = append(rows, "  "+sky.Render(txt))
 			default:
-				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(txt))
+				rows = append(rows, "  "+lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Render(txt))
 			}
 		}
 	}
@@ -1971,7 +2009,7 @@ func (m *cliModel) renderApprovalPrompt(maxW int) string {
 	)
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#F59E0B")).
+		BorderForeground(tc("#F59E0B")).
 		Padding(0, 2).
 		Width(boxW).
 		Render(strings.Join(rows, "\n"))
@@ -2003,14 +2041,14 @@ func (m *cliModel) ghostCompletionSuffix(sug []acSuggestion) string {
 
 func (m *cliModel) renderComposer(w int) string {
 	cur := modelByID(m.model)
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#64748B"))
-	ghostStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#475569"))
-	div := lipgloss.NewStyle().Foreground(lipgloss.Color("#334155")).Render(strings.Repeat("─", min(w-2, 114)))
+	dim := lipgloss.NewStyle().Foreground(tc("#64748B"))
+	ghostStyle := lipgloss.NewStyle().Foreground(tc("#475569"))
+	div := lipgloss.NewStyle().Foreground(tc("#334155")).Render(strings.Repeat("─", min(w-2, 114)))
 
-	prompt := lipgloss.NewStyle().Foreground(lipgloss.Color(cur.Color)).Bold(true).Render("❯ ")
+	prompt := lipgloss.NewStyle().Foreground(tc(cur.Color)).Bold(true).Render("❯ ")
 	focused := m.ready && !m.busy && !m.swapping && m.pendingApproval == nil && !m.pickerOpen && !m.modePickerOpen
 	cursorOn := (m.blinkTick/6)%2 == 0
-	cursorInv := lipgloss.NewStyle().Background(lipgloss.Color("#E2E8F0")).Foreground(lipgloss.Color("#0F172A"))
+	cursorInv := lipgloss.NewStyle().Background(tc("#E2E8F0")).Foreground(tc("#0F172A"))
 
 	var inputView string
 	if m.input == "" {
@@ -2064,7 +2102,7 @@ func (m *cliModel) renderComposer(w int) string {
 					sb.WriteString(ghostStyle.Render(ghost))
 				}
 			} else if focused && cursorOn {
-				sb.WriteString(lipgloss.NewStyle().Background(lipgloss.Color("#E2E8F0")).Render(" "))
+				sb.WriteString(lipgloss.NewStyle().Background(tc("#E2E8F0")).Render(" "))
 			} else {
 				sb.WriteString(" ")
 			}
@@ -2072,7 +2110,7 @@ func (m *cliModel) renderComposer(w int) string {
 
 		// Show a crisp inline badge when the leading token is a recognized skill.
 		if kinds[0] == tokSkill {
-			sb.WriteString("  " + lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Render("✦ skill"))
+			sb.WriteString("  " + lipgloss.NewStyle().Foreground(tc("#F4A261")).Render("✦ skill"))
 		}
 		inputView = sb.String()
 	}
@@ -2082,14 +2120,14 @@ func (m *cliModel) renderComposer(w int) string {
 }
 
 func (m *cliModel) renderStatusBar(maxW int) string {
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#64748B"))
-	sep := lipgloss.NewStyle().Foreground(lipgloss.Color("#334155")).Render("│")
+	dim := lipgloss.NewStyle().Foreground(tc("#64748B"))
+	sep := lipgloss.NewStyle().Foreground(tc("#334155")).Render("│")
 
 	curMode := modeByID(m.mode)
-	modeTag := lipgloss.NewStyle().Foreground(lipgloss.Color(curMode.Color)).Bold(true).Render(curMode.Short)
-	appTag := lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Bold(true).Render("▲ Ask edits")
+	modeTag := lipgloss.NewStyle().Foreground(tc(curMode.Color)).Bold(true).Render(curMode.Short)
+	appTag := lipgloss.NewStyle().Foreground(tc("#FBBF24")).Bold(true).Render("▲ Ask edits")
 	if m.approval == approvalAuto {
-		appTag = lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true).Render("✓ Auto-accept")
+		appTag = lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true).Render("✓ Auto-accept")
 	}
 
 	// Show live running subagents under the input bar.
@@ -2099,15 +2137,15 @@ func (m *cliModel) renderStatusBar(maxW int) string {
 			for _, s := range m.blocks[i].Subagents {
 				if !s.Done {
 					meta := modelByID(s.Model)
-					running = append(running, lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Render(s.Role+" ("+meta.Label+")"))
+					running = append(running, lipgloss.NewStyle().Foreground(tc(meta.Color)).Render(s.Role+" ("+meta.Label+")"))
 				}
 			}
 			if len(running) > 0 {
-				compactTag := lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true).Render("✦ Multitask")
-				spin := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render(spinner[m.frame])
+				compactTag := lipgloss.NewStyle().Foreground(tc("#C084FC")).Bold(true).Render("✦ Multitask")
+				spin := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render(spinner[m.frame])
 				return fmt.Sprintf(" %s  %s  %s %s %s  %s",
 					compactTag, sep, spin,
-					lipgloss.NewStyle().Foreground(lipgloss.Color("#E2E8F0")).Bold(true).Render(fmt.Sprintf("%d running:", len(running))),
+					lipgloss.NewStyle().Foreground(tc("#E2E8F0")).Bold(true).Render(fmt.Sprintf("%d running:", len(running))),
 					strings.Join(running, dim.Render(" · ")),
 					dim.Render("Esc cancel"),
 				)
@@ -2118,7 +2156,7 @@ func (m *cliModel) renderStatusBar(maxW int) string {
 
 	badges := " " + modeTag + dim.Render("  ·  ") + appTag + "  " + sep + "  "
 	if m.scrollOffset > 0 {
-		return badges + lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Render(fmt.Sprintf("↑ scrolled +%d lines", m.scrollOffset)) + dim.Render(" · PgUp/PgDn scroll · Esc live")
+		return badges + lipgloss.NewStyle().Foreground(tc("#38BDF8")).Render(fmt.Sprintf("↑ scrolled +%d lines", m.scrollOffset)) + dim.Render(" · PgUp/PgDn scroll · Esc live")
 	}
 	if m.pendingApproval != nil {
 		return badges + dim.Render("y allow once · a auto-accept · n deny")
@@ -2139,60 +2177,60 @@ func (m *cliModel) renderStatusBar(maxW int) string {
 }
 
 func (m *cliModel) renderAutocomplete(sug []acSuggestion, maxW int) string {
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
 	selIdx := min(m.acIdx, len(sug)-1)
 	var rows []string
 	for i, s := range sug {
 		prefix := "  "
 		if i == selIdx {
-			prefix = lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("▸ ")
+			prefix = lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render("▸ ")
 		}
 		cmdColor := "#E2E8F0"
-		tagView := lipgloss.NewStyle().Foreground(lipgloss.Color("#60A5FA")).Render("[cmd]  ")
+		tagView := lipgloss.NewStyle().Foreground(tc("#60A5FA")).Render("[cmd]  ")
 		switch s.Tag {
 		case "skill":
 			cmdColor = "#F4A261"
-			tagView = lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true).Render("[skill]")
+			tagView = lipgloss.NewStyle().Foreground(tc("#F4A261")).Bold(true).Render("[skill]")
 		case "mode":
 			cmdColor = "#C084FC"
-			tagView = lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true).Render("[mode] ")
+			tagView = lipgloss.NewStyle().Foreground(tc("#C084FC")).Bold(true).Render("[mode] ")
 		case "model":
 			cmdColor = "#34D399"
-			tagView = lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true).Render("[model]")
+			tagView = lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true).Render("[model]")
 		case "file":
 			cmdColor = "#7DD3FC"
-			tagView = lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("[file] ")
+			tagView = lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render("[file] ")
 		}
 		if i == selIdx {
 			cmdColor = "#FFFFFF"
 		}
-		cmdView := lipgloss.NewStyle().Foreground(lipgloss.Color(cmdColor)).Bold(i == selIdx).Render(fmt.Sprintf("%-24s", truncateStr(s.Display, 24)))
+		cmdView := lipgloss.NewStyle().Foreground(tc(cmdColor)).Bold(i == selIdx).Render(fmt.Sprintf("%-24s", truncateStr(s.Display, 24)))
 		descView := dim.Render(truncateStr(s.Desc, max(24, maxW-38)))
 		rows = append(rows, fmt.Sprintf("%s%s %s  %s", prefix, cmdView, tagView, descView))
 	}
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#334155")).
+		BorderForeground(tc("#334155")).
 		Padding(0, 1).
 		Width(maxW).
 		Render(strings.Join(rows, "\n"))
 }
 
 func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
-	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("#64748B"))
-	white := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(tc("#94A3B8"))
+	muted := lipgloss.NewStyle().Foreground(tc("#64748B"))
+	white := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true)
 
 	if snap == nil {
 		return []string{" " + dim.Render("No context data.")}
 	}
 	if snap.Err != "" {
-		return []string{" " + lipgloss.NewStyle().Foreground(lipgloss.Color("#EF4444")).Bold(true).Render("✗ Context error: "+snap.Err)}
+		return []string{" " + lipgloss.NewStyle().Foreground(tc("#EF4444")).Bold(true).Render("✗ Context error: "+snap.Err)}
 	}
 
 	meta := modelByID(snap.RouterModel)
-	accent := lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true)
-	head := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("⏺ Context Usage")
+	accent := lipgloss.NewStyle().Foreground(tc(meta.Color)).Bold(true)
+	head := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true).Render("⏺ Context Usage")
 
 	lines := []string{" " + head}
 
@@ -2214,12 +2252,12 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 	if filled > barW {
 		filled = barW
 	}
-	bar := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Render(strings.Repeat("█", filled)) +
-		lipgloss.NewStyle().Foreground(lipgloss.Color("#1E293B")).Render(strings.Repeat("█", barW-filled))
+	bar := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Render(strings.Repeat("█", filled)) +
+		lipgloss.NewStyle().Foreground(tc("#1E293B")).Render(strings.Repeat("█", barW-filled))
 
-	truncStr := lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Render("not truncated")
+	truncStr := lipgloss.NewStyle().Foreground(tc("#22C55E")).Render("not truncated")
 	if snap.ContextTruncated {
-		truncStr = lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Render("compacted")
+		truncStr = lipgloss.NewStyle().Foreground(tc("#FBBF24")).Render("compacted")
 	}
 
 	lines = append(lines,
@@ -2243,10 +2281,10 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 	}
 
 	// Prompt parts for the active context + cumulative session totals.
-	cInst := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Render("■")
-	cTools := lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Render("■")
-	cMsgs := lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Render("■")
-	cUse := lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24")).Render("■")
+	cInst := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Render("■")
+	cTools := lipgloss.NewStyle().Foreground(tc("#C084FC")).Render("■")
+	cMsgs := lipgloss.NewStyle().Foreground(tc("#34D399")).Render("■")
+	cUse := lipgloss.NewStyle().Foreground(tc("#FBBF24")).Render("■")
 
 	lines = append(lines,
 		fmt.Sprintf("   %s Instructions & skills (%d): %s   %s Tool defs (%d): %s   %s Messages: %s   %s Tool use: %s",
@@ -2261,7 +2299,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 			dim.Render(fmtTokens(snap.TotalCachedInput)),
 			white.Render(fmtTokens(snap.TotalOutput)),
 			snap.Requests,
-			lipgloss.NewStyle().Foreground(lipgloss.Color("#34D399")).Bold(true).Render(fmtUSD(snap.TotalCostMicros)),
+			lipgloss.NewStyle().Foreground(tc("#34D399")).Bold(true).Render(fmtUSD(snap.TotalCostMicros)),
 		),
 	)
 
@@ -2282,8 +2320,8 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 		lines = append(lines, "   "+dim.Render("Models used in this session:"))
 		for _, mr := range primary {
 			mm := modelByID(mr.ID)
-			dot := lipgloss.NewStyle().Foreground(lipgloss.Color(mm.Color)).Render("●")
-			name := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-34s", truncateStr(mr.ID, 34)))
+			dot := lipgloss.NewStyle().Foreground(tc(mm.Color)).Render("●")
+			name := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-34s", truncateStr(mr.ID, 34)))
 			stats := dim.Render(fmt.Sprintf("%2d req · %6s in · %5s out · %s",
 				mr.Requests, fmtTokens(mr.InputTokens), fmtTokens(mr.OutputTokens), fmtUSD(mr.CostMicros)))
 			lines = append(lines, fmt.Sprintf("     %s %s %s", dot, name, stats))

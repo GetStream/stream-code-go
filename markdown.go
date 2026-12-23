@@ -19,13 +19,13 @@ func renderMarkdown(raw string, width int) []string {
 		return nil
 	}
 
-	barStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#334155"))
-	codeLangStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#64748B")).Italic(true)
-	codeLineStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#93C5FD"))
-	hStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
-	h3Style := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
-	bulletStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
-	plainStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#E2E8F0"))
+	barStyle := lipgloss.NewStyle().Foreground(tc("#334155"))
+	codeLangStyle := lipgloss.NewStyle().Foreground(tc("#64748B")).Italic(true)
+	codeLineStyle := lipgloss.NewStyle().Foreground(tc("#93C5FD"))
+	hStyle := lipgloss.NewStyle().Foreground(tc("#F8FAFC")).Bold(true)
+	h3Style := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
+	bulletStyle := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Bold(true)
+	plainStyle := lipgloss.NewStyle().Foreground(tc("#E2E8F0"))
 
 	lines := strings.Split(raw, "\n")
 	var out []string
@@ -290,9 +290,9 @@ func parseInlineCodeOnly(s string) []mdSpan {
 }
 
 func wrapStyledMarkdown(s string, width int, plainStyle lipgloss.Style) []string {
-	codeStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC"))
-	boldStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
-	italicStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Italic(true)
+	codeStyle := lipgloss.NewStyle().Foreground(tc("#7DD3FC"))
+	boldStyle := lipgloss.NewStyle().Foreground(tc("#FFFFFF")).Bold(true)
+	italicStyle := lipgloss.NewStyle().Foreground(tc("#CBD5E1")).Italic(true)
 
 	spans := parseInlineMarkdown(s)
 	type styledWord struct {

@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 func TestWorkspaceTools(t *testing.T) {
@@ -350,5 +353,64 @@ func TestRenderMarkdownPreservesStructure(t *testing.T) {
 	wrapped := m.renderHighlightedLines("/go_concurrency_review audit @singlecache.go and check every mutex lock and context cancel path carefully", 50, true)
 	if len(wrapped) < 2 {
 		t.Fatalf("expected wrapped user lines, got %d: %v", len(wrapped), wrapped)
+	}
+}
+
+func TestLightAndDarkThemeSupport(t *testing.T) {
+	// 1. Every hex color referenced in Go UI source files must have an explicit light-theme mapping.
+	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}`)
+	for _, fname := range []string{"tui.go", "markdown.go", "orchestrator.go"} {
+		data, err := os.ReadFile(fname)
+		if err != nil {
+			t.Fatalf("read %s: %v", fname, err)
+		}
+		for _, match := range hexRe.FindAllString(string(data), -1) {
+			key := strings.ToUpper(match)
+			if _, ok := lightPalette[key]; !ok {
+				t.Errorf("%s uses %s which has no entry in lightPalette", fname, key)
+			}
+		}
+	}
+
+	// 2. Rendering header, model picker, and markdown under light mode must use dark ink
+	// (e.g. #0F172A -> 15;23;42) instead of invisible white-on-white (#F8FAFC -> 248;250;252).
+	prevDark := lipgloss.HasDarkBackground()
+	prevProf := lipgloss.ColorProfile()
+	t.Cleanup(func() {
+		lipgloss.SetHasDarkBackground(prevDark)
+		lipgloss.SetColorProfile(prevProf)
+	})
+	lipgloss.SetColorProfile(termenv.TrueColor)
+
+	m := newTestTUIModel()
+	m.pickerOpen = true
+
+	lipgloss.SetHasDarkBackground(false)
+	lightView := m.View()
+	if strings.Contains(lightView, "38;2;248;250;252") {
+		t.Fatal("light theme leaked #F8FAFC (near-white) foreground onto light background")
+	}
+	if !strings.Contains(lightView, "38;2;15;23;42") {
+		t.Fatal("light theme missing #0F172A dark ink foreground for primary text")
+	}
+
+	// 3. Dark theme preserves exact #F8FAFC primary foreground.
+	lipgloss.SetHasDarkBackground(true)
+	darkView := m.View()
+	if !strings.Contains(darkView, "38;2;248;250;252") {
+		t.Fatal("dark theme missing #F8FAFC primary foreground")
+	}
+
+	// 4. /theme switches theme live inside the TUI.
+	m.pickerOpen = false
+	m.setInputEnd("/theme light")
+	m.submitInput()
+	if lipgloss.HasDarkBackground() {
+		t.Fatal("/theme light did not switch Lipgloss to light background")
+	}
+	m.setInputEnd("/theme dark")
+	m.submitInput()
+	if !lipgloss.HasDarkBackground() {
+		t.Fatal("/theme dark did not switch Lipgloss to dark background")
 	}
 }

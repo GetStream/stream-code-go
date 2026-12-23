@@ -1,6 +1,6 @@
 # Stream Code (`stream-code-go`)
 
-Open-source multi-model Go terminal coding agent running on [Stream Agents](https://github.com/GetStream/Agents) (`github.com/GetStream/stream-agents-go`). Zero vendor SDKs, no local backend to host.
+Open-source multi-model Go terminal coding agent running on [Stream Agents](https://github.com/GetStream/Agents) (`github.com/GetStream/stream-agents-go`). One Go SDK for all models, no local backend to host.
 
 ![Stream Code demo](assets/demo.gif)
 
@@ -74,7 +74,7 @@ stream-code-go                                  # reads ./.env or ~/.stream-code
 | `/skills` · `/agents` | List synced markdown skills and built-in/custom subagents |
 | `/mcp` | List live built-in & custom MCP/OAuth connectors (`GET /v1/agents/connectors`) |
 | `/diff` · `/test` | Colorized diff of workspace changes · live `go test -race -count=1 ./...` |
-| `/clear` · `/help` | Start a fresh session on the active model · keyboard shortcuts reference |
+| `/clear` · `/theme` · `/help` | Start a fresh session · switch light/dark theme (`auto` by default) · keyboard shortcuts |
 | `Tab` · `@file` | Inline ghost completion + Tab autocomplete for `/commands`, `/skills`, args & workspace `@files` |
 | `PgUp/PgDn` · `Esc` | Scroll transcript · cancel active generation/subagents without exiting (`Ctrl+U` clears input) |
 

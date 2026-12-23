@@ -35,6 +35,7 @@ func main() {
 	startModel := flag.String("model", "anthropic/claude-opus-5-6", "initial active model")
 	startMode := flag.String("mode", string(modeAgent), "initial mode: agent, ask, plan, or multitask")
 	startApproval := flag.String("approval", string(approvalManual), "edit approval policy: manual or auto")
+	themeMode := flag.String("theme", "auto", "terminal color theme: auto, dark, or light")
 	plain := flag.Bool("plain", false, "run a headless smoke test and exit")
 	flag.Parse()
 
@@ -90,6 +91,10 @@ Stream Code connects directly to Stream's hosted production API (no local backen
 	if *plain {
 		os.Exit(runPlainTest(ctx, backend, resolvedAgentDir, ws, *startModel))
 	}
+
+	// Detect terminal background before Bubble Tea starts its stdin reader so
+	// light terminals (macOS Terminal Light, etc.) get high-contrast adaptive colors.
+	initTheme(*themeMode)
 
 	// Keep the terminal screen clean for Bubble Tea (prevent SDK warnings on stderr).
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
