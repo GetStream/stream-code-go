@@ -278,6 +278,16 @@ func TestLineEditingAndHistoryAndScroll(t *testing.T) {
 		t.Fatalf("expected working dir in header:\n%s", hdr)
 	}
 
+	// Live busy timer updates on tick and renders in both spinner line and input bar.
+	m.startBusy("")
+	m.busyStart = time.Now().Add(-4200 * time.Millisecond)
+	m.Update(tickMsg(time.Now()))
+	view := m.View()
+	if !strings.Contains(view, "4.2s") && !strings.Contains(view, "4.3s") {
+		t.Fatalf("expected live elapsed timer (~4.2s) while busy, got:\n%s", view)
+	}
+	m.stopBusy()
+
 	// History navigation preserves unsent draft.
 	m.recordHistory("first prompt")
 	m.recordHistory("second prompt")

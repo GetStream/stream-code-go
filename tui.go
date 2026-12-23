@@ -111,10 +111,12 @@ type cliModel struct {
 	workDir   string
 	sandbox   bool
 
-	ready      bool
-	busy       bool
-	busyText   string
-	swapping   bool
+	ready       bool
+	busy        bool
+	busyText    string
+	busyStart   time.Time
+	busyElapsed time.Duration
+	swapping    bool
 	mode       agentMode
 	approval   approvalPolicy
 	sessionID  string
@@ -201,6 +203,9 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.frame = (m.frame + 1) % len(spinner)
 		m.blinkTick++
 		now := time.Time(msg)
+		if m.busy && !m.busyStart.IsZero() && m.pendingApproval == nil {
+			m.busyElapsed = now.Sub(m.busyStart)
+		}
 		for _, b := range m.blocks {
 			if b.Kind == blockBatch {
 				for _, s := range b.Subagents {
@@ -213,8 +218,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickCmd()
 
 	case localTestDoneMsg:
-		m.busy = false
-		m.busyText = ""
+		m.stopBusy()
 		m.blocks = append(m.blocks, &transcriptBlock{
 			Kind:     blockTest,
 			OK:       msg.res.Passed,
@@ -224,8 +228,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mcpLoadedMsg:
-		m.busy = false
-		m.busyText = ""
+		m.stopBusy()
 		m.blocks = append(m.blocks, &transcriptBlock{
 			Kind:       blockMCP,
 			Text:       msg.query,
@@ -234,8 +237,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case contextLoadedMsg:
-		m.busy = false
-		m.busyText = ""
+		m.stopBusy()
 		snap := msg.snap
 		m.blocks = append(m.blocks, &transcriptBlock{
 			Kind:    blockContext,
@@ -308,8 +310,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.activeAns.Duration = msg.Duration
 			m.activeAns = nil
-			m.busy = false
-			m.busyText = ""
+			m.stopBusy()
 			m.refreshFiles()
 		case uiSwapped:
 			m.model = msg.Model
@@ -327,8 +328,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case uiSessionReset:
 			m.sessionID = msg.SessionID
 			m.model = msg.Model
-			m.busy = false
-			m.busyText = ""
+			m.stopBusy()
 			m.activeAns = nil
 			m.pendingApproval = nil
 			m.scrollOffset = 0
@@ -359,8 +359,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			m.busy = false
-			m.busyText = ""
+			m.stopBusy()
 			m.activeAns = nil
 			if wasBusy {
 				m.blocks = append(m.blocks, &transcriptBlock{
@@ -369,8 +368,7 @@ func (m *cliModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				})
 			}
 		case uiError:
-			m.busy = false
-			m.busyText = ""
+			m.stopBusy()
 			m.swapping = false
 			m.pendingApproval = nil
 			m.activeAns = nil
@@ -806,6 +804,20 @@ func (m *cliModel) applySuggestion(s acSuggestion) {
 	m.blinkTick = 0
 }
 
+func (m *cliModel) startBusy(text string) {
+	m.busy = true
+	m.busyText = text
+	m.busyStart = time.Now()
+	m.busyElapsed = 0
+}
+
+func (m *cliModel) stopBusy() {
+	m.busy = false
+	m.busyText = ""
+	m.busyStart = time.Time{}
+	m.busyElapsed = 0
+}
+
 func (m *cliModel) setMode(next agentMode, source string) {
 	m.mode = m.engine.SetMode(next)
 	m.blocks = append(m.blocks, &transcriptBlock{
@@ -1023,7 +1035,7 @@ func (m *cliModel) matchingSuggestions() []acSuggestion {
 		{Display: "/context", Insert: "/context", Tag: "cmd", Desc: "Inspect live context window, prompt tokens & models used"},
 		{Display: "/skills", Insert: "/skills", Tag: "cmd", Desc: "List synced markdown skills (agent/orchestrator/skills/)"},
 		{Display: "/agents", Insert: "/agents", Tag: "cmd", Desc: "List built-in general worker & custom agent/agents/*.md"},
-		{Display: "/mcp", Insert: "/mcp", Tag: "cmd", Desc: "List live router MCP & OAuth connectors"},
+		{Display: "/mcp", Insert: "/mcp", Tag: "cmd", Desc: "List available MCP & OAuth connectors"},
 		{Display: "/diff", Insert: "/diff", Tag: "cmd", Desc: "Show colorized diff of workspace changes"},
 		{Display: "/test", Insert: "/test", Tag: "cmd", Desc: "Run go test -race -count=1 ./... live"},
 		{Display: "/clear", Insert: "/clear", Tag: "cmd", Desc: "Clear transcript and start a fresh Stream Agents session"},
@@ -1134,8 +1146,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 	if text == "/clear" || text == "/new" {
-		m.busy = true
-		m.busyText = "Opening fresh Stream Agents session..."
+		m.startBusy("Opening fresh Stream Agents session...")
 		return m, func() tea.Msg {
 			if _, err := m.engine.ResetSession(m.ctx); err != nil {
 				return uiEvent{Kind: uiError, Err: "clear failed: " + err.Error()}
@@ -1193,8 +1204,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if text == "/context" {
-		m.busy = true
-		m.busyText = "Querying GET /v1/agents/sessions/{id}/tokens..."
+		m.startBusy("Loading context usage...")
 		m.blocks = append(m.blocks, &transcriptBlock{Kind: blockUser, Text: "/context"})
 		return m, func() tea.Msg {
 			return contextLoadedMsg{snap: m.engine.FetchContext(m.ctx)}
@@ -1209,8 +1219,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 	}
 	if text == "/mcp" || strings.HasPrefix(text, "/mcp ") {
 		q := strings.TrimSpace(strings.TrimPrefix(text, "/mcp"))
-		m.busy = true
-		m.busyText = "Querying GET /v1/agents/connectors..."
+		m.startBusy("Loading connectors...")
 		m.blocks = append(m.blocks, &transcriptBlock{Kind: blockUser, Text: text})
 		return m, func() tea.Msg {
 			conns := m.engine.ListConnectors(m.ctx, q)
@@ -1226,8 +1235,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if text == "/test" {
-		m.busy = true
-		m.busyText = "Running go test -race -count=1 ./..."
+		m.startBusy("Running go test -race -count=1 ./...")
 		m.blocks = append(m.blocks, &transcriptBlock{Kind: blockUser, Text: "/test"})
 		return m, func() tea.Msg {
 			res := m.engine.ws.runGoTest(m.ctx)
@@ -1259,7 +1267,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 		skillName := strings.TrimPrefix(fields[0], "/")
 		for _, sk := range m.skills {
 			if sk.Name == skillName {
-				m.busy = true
+				m.startBusy("")
 				m.activeAns = nil
 				m.blocks = append(m.blocks, &transcriptBlock{Kind: blockUser, Text: text})
 				prompt := fmt.Sprintf("Apply the %s skill (%s) to the workspace. %s", sk.Name, sk.Description, strings.TrimSpace(strings.TrimPrefix(text, fields[0])))
@@ -1273,7 +1281,7 @@ func (m *cliModel) submitInput() (tea.Model, tea.Cmd) {
 		}
 	}
 
-	m.busy = true
+	m.startBusy("")
 	m.activeAns = nil
 	m.blocks = append(m.blocks, &transcriptBlock{Kind: blockUser, Text: text})
 	return m, func() tea.Msg {
@@ -1687,6 +1695,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 			head := lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true).Render(meta.Label)
 			if b.Duration > 0 {
 				head += dim.Render(fmt.Sprintf(" · %.1fs", b.Duration.Seconds()))
+			} else if m.busyElapsed > 0 {
+				head += dim.Render(fmt.Sprintf(" · streaming... %.1fs", m.busyElapsed.Seconds()))
 			} else {
 				head += dim.Render(" · streaming...")
 			}
@@ -1702,10 +1712,10 @@ func (m *cliModel) renderTranscript(w int) []string {
 			if len(sid) > 8 {
 				sid = sid[:8]
 			}
-			line := fmt.Sprintf(" ⇄ Hot-swapped model: %s → %s  %s",
+			line := fmt.Sprintf(" ⇄ Switched model: %s → %s  %s",
 				lipgloss.NewStyle().Foreground(lipgloss.Color(from.Color)).Render(from.Label),
 				lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(to.Color)).Render(to.Label),
-				dim.Render(fmt.Sprintf("(same session %s · %.1fs · session.Update)", sid, b.Duration.Seconds())),
+				dim.Render(fmt.Sprintf("(same session %s · %.1fs)", sid, b.Duration.Seconds())),
 			)
 			lines = append(lines, line)
 
@@ -1752,8 +1762,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 			}
 
 		case blockSkills:
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true).Render("⏺ Synced Skills") +
-				dim.Render(fmt.Sprintf(" (%d loaded from agent/orchestrator/skills/ via agent.Sync)", len(b.Skills)))
+			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true).Render("⏺ Skills") +
+				dim.Render(fmt.Sprintf(" (%d loaded)", len(b.Skills)))
 			lines = append(lines, " "+head)
 			for _, sk := range b.Skills {
 				name := styleForInputToken(tokSkill, false).Render(" /" + sk.Name + " ")
@@ -1794,7 +1804,7 @@ func (m *cliModel) renderTranscript(w int) []string {
 				{"PgUp / PgDn", "Scroll transcript (Shift+↑/↓ for 2 lines, Esc/End to jump live)"},
 				{"Esc", "Cancel active generation/subagents, or dismiss menu / clear input"},
 				{"/model · /mode · /approval", "Hot-swap model, switch mode, toggle edit/command approvals"},
-				{"/context · /skills · /agents · /mcp", "Inspect live token usage, skills, subagents & router connectors"},
+				{"/context · /skills · /agents · /mcp", "Inspect context usage, skills, subagents & MCP connectors"},
 				{"/diff · /test · /clear · /quit", "Workspace diff, go test -race, fresh session, exit"},
 			}
 			for _, row := range rows {
@@ -1802,8 +1812,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 			}
 
 		case blockMCP:
-			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("⏺ Router MCP & OAuth Connectors") +
-				dim.Render(fmt.Sprintf(" (%d available on GET /v1/agents/connectors)", len(b.Connectors)))
+			head := lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("⏺ MCP & OAuth Connectors") +
+				dim.Render(fmt.Sprintf(" (%d available)", len(b.Connectors)))
 			lines = append(lines, " "+head)
 			shown := b.Connectors
 			if len(shown) > 6 {
@@ -1821,7 +1831,8 @@ func (m *cliModel) renderTranscript(w int) []string {
 				lines = append(lines, fmt.Sprintf("   %s %s %s %s", badge, name, idStr, authStr))
 			}
 			if len(b.Connectors) > len(shown) {
-				lines = append(lines, fmt.Sprintf("   %s", dim.Render(fmt.Sprintf("... +%d more connectors · bind built-in or custom MCP servers in agent.yaml (OAuth + write approvals built in)", len(b.Connectors)-len(shown)))))
+				more := fmt.Sprintf("... +%d more · bind built-in or custom MCP servers in agent.yaml (OAuth + write approvals)", len(b.Connectors)-len(shown))
+				lines = append(lines, "   "+dim.Render(truncateStr(more, max(40, w-6))))
 			}
 
 		case blockContext:
@@ -1851,11 +1862,12 @@ func (m *cliModel) renderTranscript(w int) []string {
 				label = cur.Label + " working..."
 			}
 		}
-		lines = append(lines, "", " "+spin+" "+dim.Render(label+"  (Esc to cancel)"))
+		elapsed := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8")).Render(fmt.Sprintf("%.1fs", m.busyElapsed.Seconds()))
+		lines = append(lines, "", " "+spin+" "+dim.Render(label)+"  "+elapsed+"  "+dim.Render("(Esc to cancel)"))
 	}
 	if m.swapping {
 		spin := lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Bold(true).Render(spinner[m.frame])
-		lines = append(lines, "", " "+spin+" "+lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Render("Hot-swapping model via PATCH /v1/agents/sessions/{id}..."))
+		lines = append(lines, "", " "+spin+" "+lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Render("Switching model..."))
 	}
 
 	return lines
@@ -2014,7 +2026,7 @@ func (m *cliModel) renderComposer(w int) string {
 		} else if m.swapping {
 			placeholder = "Swapping model..."
 		} else if m.busy {
-			placeholder = "Working... (Esc to cancel)"
+			placeholder = fmt.Sprintf("Working... %.1fs (Esc to cancel)", m.busyElapsed.Seconds())
 		} else {
 			switch m.mode {
 			case modeMultitask:
@@ -2186,8 +2198,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 
 	meta := modelByID(snap.RouterModel)
 	accent := lipgloss.NewStyle().Foreground(lipgloss.Color(meta.Color)).Bold(true)
-	head := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("⏺ Context Usage") +
-		dim.Render(" (live GET /v1/agents/sessions/{id}/tokens)")
+	head := lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true).Render("⏺ Context Usage")
 
 	lines := []string{" " + head}
 
@@ -2233,7 +2244,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 	)
 
 	if snap.Requests == 0 {
-		lines = append(lines, "   "+muted.Render(fmt.Sprintf("No turns sent yet · %d synced skills · %d tools · %d router connectors ready", snap.SkillsCount, snap.ToolsCount, snap.ConnectorsCount)))
+		lines = append(lines, "   "+muted.Render(fmt.Sprintf("No turns sent yet · %d skills · %d tools · %d connectors ready", snap.SkillsCount, snap.ToolsCount, snap.ConnectorsCount)))
 		return lines
 	}
 
@@ -2274,7 +2285,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 		}
 	}
 	if len(primary) > 0 || helperReqs > 0 {
-		lines = append(lines, "   "+dim.Render("Models verified by router in this session:"))
+		lines = append(lines, "   "+dim.Render("Models used in this session:"))
 		for _, mr := range primary {
 			mm := modelByID(mr.ID)
 			dot := lipgloss.NewStyle().Foreground(lipgloss.Color(mm.Color)).Render("●")
@@ -2285,7 +2296,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 		}
 		if helperReqs > 0 {
 			dot := muted.Render("○")
-			name := muted.Render(fmt.Sprintf("%-34s", "router checks (internal)"))
+			name := muted.Render(fmt.Sprintf("%-34s", "internal checks"))
 			stats := muted.Render(fmt.Sprintf("%2d req · %6s in · %5s out · %s",
 				helperReqs, fmtTokens(helperIn), fmtTokens(helperOut), fmtUSD(helperCost)))
 			lines = append(lines, fmt.Sprintf("     %s %s %s", dot, name, stats))
