@@ -1649,7 +1649,7 @@ func (m *cliModel) renderTranscript(w int) []string {
 					statusGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("#EF4444")).Bold(true).Render("✗")
 				}
 
-				roleTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8FAFC")).Render(fmt.Sprintf("[%-8s]", s.Role))
+				roleTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F8FAFC")).Render(fmt.Sprintf("%-10s", "["+s.Role+"]"))
 				modelTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(meta.Color)).Render(fmt.Sprintf("%-15s", meta.Label))
 				durStr := dim.Render(fmt.Sprintf("%.1fs", s.Elapsed.Seconds()))
 
@@ -1818,7 +1818,7 @@ func (m *cliModel) renderTranscript(w int) []string {
 				if c.Kind == "mcp" {
 					kindCol = "#22C55E"
 				}
-				badge := lipgloss.NewStyle().Foreground(lipgloss.Color(kindCol)).Bold(true).Render(fmt.Sprintf("[%-4s]", strings.ToUpper(c.Kind)))
+				badge := lipgloss.NewStyle().Foreground(lipgloss.Color(kindCol)).Bold(true).Render(fmt.Sprintf("%-6s", "["+strings.ToUpper(c.Kind)+"]"))
 				name := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC")).Bold(true).Render(fmt.Sprintf("%-18s", c.Name))
 				idStr := dim.Render(fmt.Sprintf("%-16s", c.ID))
 				authStr := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(c.Auth)
