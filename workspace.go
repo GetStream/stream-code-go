@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,13 +17,24 @@ import (
 	"time"
 )
 
-// workspace wraps a target directory with safe path checks, diff tracking,
-// search, surgical edits, and command execution. In demo mode (!inPlace) it
-// works on a temp copy and protects *_test.go so repeated runs start clean.
+const (
+	maxWorkspaceFiles   = 2000
+	maxInspectFileBytes = 512 * 1024
+	maxCommandOutBytes  = 64 * 1024
+	maxTestOutRunes     = 3500
+	maxCommandOutRunes  = 4000
+	maxSearchLineRunes  = 180
+)
+
+// workspace wraps a target directory with symlink-safe path checks, diff
+// tracking, search, surgical edits, and bounded command execution.
+// In sandbox/demo mode (!inPlace) it works on a temp copy and protects
+// *_test.go files so repeated demo runs start clean.
 type workspace struct {
 	mu         sync.RWMutex
 	sourceRoot string
 	root       string
+	realRoot   string
 	tempCopy   bool
 	allowTests bool
 	originals  map[string]string
@@ -45,8 +57,48 @@ type cmdResult struct {
 	Output   string        `json:"output"`
 }
 
+// limitedBuffer caps captured subprocess output so a runaway command cannot
+// exhaust memory before its timeout fires.
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return len(p), nil
+	}
+	_, _ = b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.truncated {
+		return b.buf.String() + "\n... (output truncated)"
+	}
+	return b.buf.String()
+}
+
 func skipDirName(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "dist" || name == "build" || name == "target" || name == "__pycache__"
+	switch name {
+	case "vendor", "node_modules", "dist", "build", "target", "__pycache__":
+		return true
+	default:
+		return strings.HasPrefix(name, ".")
+	}
 }
 
 func openWorkspace(srcDir string, inPlace bool) (*workspace, error) {
@@ -67,11 +119,16 @@ func openWorkspace(srcDir string, inPlace bool) (*workspace, error) {
 	touched := map[string]bool{}
 
 	if inPlace {
+		realRoot, err := filepath.EvalSymlinks(absSrc)
+		if err != nil {
+			realRoot = absSrc
+		}
 		// In-place mode starts instantly even in large repositories; files are
 		// snapshotted lazily right before the first edit for accurate /diff output.
 		return &workspace{
 			sourceRoot: absSrc,
 			root:       absSrc,
+			realRoot:   realRoot,
 			tempCopy:   false,
 			allowTests: true,
 			originals:  originals,
@@ -101,18 +158,26 @@ func openWorkspace(srcDir string, inPlace bool) (*workspace, error) {
 			}
 			return os.MkdirAll(filepath.Join(tmp, rel), 0o755)
 		}
+		// Skip symlinks, sockets, and other non-regular files when staging a sandbox copy.
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		finfo, err := d.Info()
 		if err != nil {
-			return nil
+			return err
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(tmp, rel), data, 0o644); err != nil {
+		perm := finfo.Mode().Perm()
+		if perm == 0 {
+			perm = 0o644
+		}
+		if err := os.WriteFile(filepath.Join(tmp, rel), data, perm); err != nil {
 			return err
 		}
-		if finfo.Size() <= 512*1024 && !bytes.ContainsRune(data[:min(len(data), 512)], 0) {
+		if finfo.Size() <= maxInspectFileBytes && !isBinaryBytes(data) {
 			key := filepath.ToSlash(rel)
 			originals[key] = string(data)
 			existed[key] = true
@@ -123,9 +188,14 @@ func openWorkspace(srcDir string, inPlace bool) (*workspace, error) {
 		_ = os.RemoveAll(tmp)
 		return nil, err
 	}
+	realRoot, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		realRoot = tmp
+	}
 	return &workspace{
 		sourceRoot: absSrc,
 		root:       tmp,
+		realRoot:   realRoot,
 		tempCopy:   true,
 		allowTests: false,
 		originals:  originals,
@@ -140,29 +210,94 @@ func (w *workspace) cleanup() {
 	}
 }
 
+func isWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolve validates that rel stays inside the workspace root both lexically
+// and after resolving symlinks on the deepest existing path ancestor.
 func (w *workspace) resolve(rel string) (string, error) {
+	if strings.TrimSpace(rel) == "" {
+		return "", errors.New("path cannot be empty")
+	}
 	clean := filepath.Clean(rel)
-	if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q escapes workspace", rel)
 	}
 	full := filepath.Join(w.root, clean)
-	if !strings.HasPrefix(full, w.root+string(filepath.Separator)) && full != w.root {
+	if !isWithinRoot(w.root, full) {
 		return "", fmt.Errorf("path %q escapes workspace", rel)
+	}
+
+	// Walk up to the deepest existing ancestor and ensure symlinks cannot
+	// redirect reads or writes outside realRoot.
+	probe := full
+	for {
+		resolved, err := filepath.EvalSymlinks(probe)
+		if err == nil {
+			if !isWithinRoot(w.realRoot, resolved) {
+				return "", fmt.Errorf("path %q escapes workspace via symlink", rel)
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("resolve %q: %w", rel, err)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
 	}
 	return full, nil
 }
 
 func (w *workspace) checkWritable(rel string) error {
 	if !w.allowTests && strings.HasSuffix(rel, "_test.go") {
-		return errors.New("modifying test files is forbidden in demo mode (pass -inplace to edit tests)")
+		return errors.New("modifying test files is disabled in sandbox/demo mode (run without -demo/-sandbox to edit tests)")
 	}
 	return nil
+}
+
+func isBinaryBytes(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 512)], 0) >= 0
+}
+
+func readBoundedTextFile(full string) (string, error) {
+	f, err := os.Open(full)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("path is a directory")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxInspectFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(data) {
+		return "", errors.New("binary file cannot be read as text")
+	}
+	if len(data) > maxInspectFileBytes {
+		return string(data[:maxInspectFileBytes]) + "\n... (file truncated at 512 KiB)", nil
+	}
+	return string(data), nil
 }
 
 func (w *workspace) listFiles() ([]string, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	const maxFiles = 2000
 	var out []string
 	err := filepath.WalkDir(w.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -179,7 +314,7 @@ func (w *workspace) listFiles() ([]string, error) {
 			return nil
 		}
 		out = append(out, filepath.ToSlash(rel))
-		if len(out) >= maxFiles {
+		if len(out) >= maxWorkspaceFiles {
 			return filepath.SkipAll
 		}
 		return nil
@@ -195,11 +330,7 @@ func (w *workspace) readFile(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return readBoundedTextFile(full)
 }
 
 // readSnapshot returns the initial file contents before edits so parallel
@@ -207,19 +338,15 @@ func (w *workspace) readFile(rel string) (string, error) {
 func (w *workspace) readSnapshot(rel string) (string, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	clean := filepath.ToSlash(filepath.Clean(rel))
-	if orig, ok := w.originals[clean]; ok {
-		return orig, nil
-	}
 	full, err := w.resolve(rel)
 	if err != nil {
 		return "", err
 	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return "", err
+	clean := filepath.ToSlash(filepath.Clean(rel))
+	if orig, ok := w.originals[clean]; ok {
+		return orig, nil
 	}
-	return string(b), nil
+	return readBoundedTextFile(full)
 }
 
 func (w *workspace) searchFiles(query, glob string, maxMatches int) ([]searchMatch, bool, error) {
@@ -248,6 +375,9 @@ func (w *workspace) searchFiles(query, glob string, maxMatches int) ([]searchMat
 			}
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		rel, err := filepath.Rel(w.root, path)
 		if err != nil {
 			return nil
@@ -261,11 +391,11 @@ func (w *workspace) searchFiles(query, glob string, maxMatches int) ([]searchMat
 			}
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() > 512*1024 {
+		if err != nil || info.Size() > maxInspectFileBytes {
 			return nil
 		}
 		data, err := os.ReadFile(path)
-		if err != nil || bytes.ContainsRune(data[:min(len(data), 512)], 0) {
+		if err != nil || isBinaryBytes(data) {
 			return nil
 		}
 		lines := strings.Split(string(data), "\n")
@@ -277,10 +407,7 @@ func (w *workspace) searchFiles(query, glob string, maxMatches int) ([]searchMat
 				matched = strings.Contains(strings.ToLower(line), lowQ)
 			}
 			if matched {
-				txt := strings.TrimSpace(line)
-				if len(txt) > 180 {
-					txt = txt[:180] + "..."
-				}
+				txt := truncateStr(strings.TrimSpace(line), maxSearchLineRunes)
 				matches = append(matches, searchMatch{
 					Path: relSlash,
 					Line: idx + 1,
@@ -336,6 +463,15 @@ func (w *workspace) snapshotBeforeWriteLocked(rel, full string) {
 	}
 }
 
+func existingFilePerm(full string) fs.FileMode {
+	if info, err := os.Stat(full); err == nil {
+		if perm := info.Mode().Perm(); perm != 0 {
+			return perm
+		}
+	}
+	return 0o644
+}
+
 func (w *workspace) editFile(rel, oldText, newText string) (string, error) {
 	if err := w.checkWritable(rel); err != nil {
 		return "", err
@@ -363,7 +499,7 @@ func (w *workspace) editFile(rel, oldText, newText string) (string, error) {
 	}
 	w.snapshotBeforeWriteLocked(rel, full)
 	updated := strings.Replace(cur, oldText, newText, 1)
-	if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
+	if err := os.WriteFile(full, []byte(updated), existingFilePerm(full)); err != nil {
 		return "", err
 	}
 	add, rem := lineDiffCount(oldText, newText)
@@ -379,7 +515,7 @@ func (w *workspace) previewWrite(rel, newContent string) ([]string, error) {
 	}
 	cur, err := w.readFile(rel)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			lines := strings.Split(newContent, "\n")
 			prev := []string{fmt.Sprintf("(new file, %d lines)", len(lines))}
 			for i := 0; i < len(lines) && len(prev) < 6; i++ {
@@ -408,13 +544,12 @@ func (w *workspace) writeFile(rel, content string) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(full, []byte(content), 0o644)
+	return os.WriteFile(full, []byte(content), existingFilePerm(full))
 }
 
 func buildDiffPreviewLines(before, after string, maxLines int) []string {
 	add, rem := lineDiffCount(before, after)
-	var out []string
-	out = append(out, fmt.Sprintf("Changes: +%d/-%d lines", add, rem))
+	out := []string{fmt.Sprintf("Changes: +%d/-%d lines", add, rem)}
 
 	bLines := strings.Split(before, "\n")
 	aLines := strings.Split(after, "\n")
@@ -472,22 +607,24 @@ func (w *workspace) runGoTest(ctx context.Context) testResult {
 	cmd := exec.CommandContext(testCtx, "go", "test", "-race", "-count=1", "-v", "./...")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
+	configureCommand(cmd)
 
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := &limitedBuffer{limit: maxCommandOutBytes}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 	err := cmd.Run()
 	elapsed := time.Since(start)
 
-	raw := strings.TrimSpace(buf.String())
-	if len(raw) > 3500 {
-		raw = raw[:3500] + "\n... (truncated)"
-	}
+	raw := truncateRunes(strings.TrimSpace(buf.String()), maxTestOutRunes, "\n... (truncated)")
 	if err == nil {
 		return testResult{Passed: true, Duration: elapsed, Summary: "PASS", Output: raw}
 	}
 	summary := "FAIL"
-	if strings.Contains(raw, "WARNING: DATA RACE") {
+	if errors.Is(testCtx.Err(), context.DeadlineExceeded) {
+		summary = "TIMEOUT"
+	} else if errors.Is(ctx.Err(), context.Canceled) {
+		summary = "CANCELLED"
+	} else if strings.Contains(raw, "WARNING: DATA RACE") {
 		summary = "DATA RACE"
 	} else if strings.Contains(raw, "build failed") || strings.Contains(raw, "[build failed]") {
 		summary = "BUILD ERR"
@@ -511,17 +648,15 @@ func (w *workspace) runCommand(ctx context.Context, command string) cmdResult {
 	cmd := exec.CommandContext(cmdCtx, "sh", "-c", command)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
+	configureCommand(cmd)
 
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := &limitedBuffer{limit: maxCommandOutBytes}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 	err := cmd.Run()
 	elapsed := time.Since(start)
 
-	raw := strings.TrimSpace(buf.String())
-	if len(raw) > 4000 {
-		raw = raw[:4000] + "\n... (truncated)"
-	}
+	raw := truncateRunes(strings.TrimSpace(buf.String()), maxCommandOutRunes, "\n... (truncated)")
 	if err == nil {
 		return cmdResult{Command: command, ExitCode: 0, Passed: true, Duration: elapsed, Summary: "exit 0", Output: raw}
 	}
@@ -537,6 +672,14 @@ func (w *workspace) runCommand(ctx context.Context, command string) cmdResult {
 		summary = "cancelled"
 	}
 	return cmdResult{Command: command, ExitCode: code, Passed: false, Duration: elapsed, Summary: summary, Output: raw}
+}
+
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + suffix
 }
 
 func (w *workspace) changedFilesLocked() []string {
@@ -589,7 +732,7 @@ func (w *workspace) diffStats() (added, removed int) {
 		if err != nil {
 			continue
 		}
-		if len(b) > 512*1024 || bytes.ContainsRune(b[:min(len(b), 512)], 0) {
+		if len(b) > maxInspectFileBytes || isBinaryBytes(b) {
 			continue
 		}
 		cur := string(b)
@@ -649,7 +792,7 @@ func (w *workspace) compactDiff(maxLines int) (string, int, int) {
 		if err != nil {
 			continue
 		}
-		if len(b) > 512*1024 || bytes.ContainsRune(b[:min(len(b), 512)], 0) {
+		if len(b) > maxInspectFileBytes || isBinaryBytes(b) {
 			continue
 		}
 		cur := string(b)

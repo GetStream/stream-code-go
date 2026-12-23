@@ -114,15 +114,8 @@ func TestWorkspaceTools(t *testing.T) {
 }
 
 func TestEmbeddedAgentDirWorksFromAnyFolder(t *testing.T) {
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	emptyDir := t.TempDir()
-	if err := os.Chdir(emptyDir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(origWD)
+	t.Chdir(emptyDir)
 
 	dir, cleanup, err := resolveAgentDir("", emptyDir)
 	if err != nil {
@@ -357,9 +350,16 @@ func TestRenderMarkdownPreservesStructure(t *testing.T) {
 }
 
 func TestLightAndDarkThemeSupport(t *testing.T) {
-	// 1. Every hex color referenced in Go UI source files must have an explicit light-theme mapping.
+	// 1. Every hex color referenced in any non-test Go source file must have an explicit light-theme mapping.
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}`)
-	for _, fname := range []string{"tui.go", "markdown.go", "orchestrator.go"} {
+	goFiles, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("glob *.go: %v", err)
+	}
+	for _, fname := range goFiles {
+		if fname == "theme.go" || strings.HasSuffix(fname, "_test.go") {
+			continue
+		}
 		data, err := os.ReadFile(fname)
 		if err != nil {
 			t.Fatalf("read %s: %v", fname, err)
@@ -412,5 +412,113 @@ func TestLightAndDarkThemeSupport(t *testing.T) {
 	m.submitInput()
 	if !lipgloss.HasDarkBackground() {
 		t.Fatal("/theme dark did not switch Lipgloss to dark background")
+	}
+}
+
+func TestWorkspaceSecurityAndHardening(t *testing.T) {
+	outside := t.TempDir()
+	secretFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wsDir := t.TempDir()
+	// Create a symlink inside workspace pointing outside.
+	if err := os.Symlink(outside, filepath.Join(wsDir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	// Create an executable script and a binary file inside workspace.
+	scriptPath := filepath.Join(wsDir, "run.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "bin.dat"), []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := openWorkspace(wsDir, true)
+	if err != nil {
+		t.Fatalf("openWorkspace: %v", err)
+	}
+	defer ws.cleanup()
+
+	// 1. Symlink escape must be refused on read, snapshot, edit, and write.
+	if _, err := ws.readFile("escape/secret.txt"); err == nil {
+		t.Fatal("expected readFile through outside symlink to fail")
+	}
+	if _, err := ws.readSnapshot("escape/secret.txt"); err == nil {
+		t.Fatal("expected readSnapshot through outside symlink to fail")
+	}
+	if err := ws.writeFile("escape/pwned.txt", "bad"); err == nil {
+		t.Fatal("expected writeFile through outside symlink to fail")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "pwned.txt")); !os.IsNotExist(err) {
+		t.Fatal("symlink write created file outside workspace")
+	}
+
+	// 2. Binary file read is cleanly rejected.
+	if _, err := ws.readFile("bin.dat"); err == nil {
+		t.Fatal("expected binary file read to return error")
+	}
+
+	// 3. Editing preserves existing executable file mode.
+	if _, err := ws.editFile("run.sh", "echo hi", "echo hello"); err != nil {
+		t.Fatalf("editFile script: %v", err)
+	}
+	info, err := os.Stat(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable permission to be preserved, got %o", info.Mode().Perm())
+	}
+
+	// 4. limitedBuffer bounds memory on runaway writes and marks truncation.
+	lb := &limitedBuffer{limit: 16}
+	_, _ = lb.Write([]byte(strings.Repeat("a", 100)))
+	if out := lb.String(); !strings.Contains(out, "truncated") || len(out) > 64 {
+		t.Fatalf("expected bounded truncated output, got %q", out)
+	}
+
+	// 5. UTF-8 rune-safe truncation never produces invalid UTF-8.
+	got := truncateRunes("привет мир", 6, "…")
+	if got != "привет…" {
+		t.Fatalf("unexpected UTF-8 truncation: %q", got)
+	}
+
+	// 6. Process-group cancellation terminates child processes promptly without waiting for sleep.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res := ws.runCommand(cancelCtx, "sleep 30 & wait")
+	if res.Passed {
+		t.Fatal("expected cancelled command with background child to fail")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("process-group cancellation took too long (%v); child process likely leaked", elapsed)
+	}
+}
+
+func TestCustomSubagentOverlayNoNilPanic(t *testing.T) {
+	// Missing base dir must return an initialized empty map (not nil) so overlays never panic.
+	base := loadCustomSubagents(filepath.Join(t.TempDir(), "does-not-exist"))
+	if base == nil {
+		t.Fatal("expected non-nil map for missing agents directory")
+	}
+
+	overlayDir := t.TempDir()
+	md := "---\nname: sec-reviewer\ndescription: Security boundary audit\nmodel: openai/gpt-6.3-astra\nread_only: true\n---\nCheck all trust boundaries.\n"
+	if err := os.WriteFile(filepath.Join(overlayDir, "sec.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range loadCustomSubagents(overlayDir) {
+		base[k] = v
+	}
+	ca, ok := base["sec-reviewer"]
+	if !ok {
+		t.Fatalf("expected sec-reviewer in merged map, got %+v", base)
+	}
+	if ca.DefaultModel != "openai/gpt-6.3-astra" || ca.ReadOnly == nil || !*ca.ReadOnly || ca.Instructions != "Check all trust boundaries." {
+		t.Fatalf("unexpected parsed custom subagent: %+v", ca)
 	}
 }

@@ -1,12 +1,16 @@
 # Stream Code (`stream-code-go`)
 
+[![CI](https://github.com/GetStream/stream-code-go/actions/workflows/ci.yml/badge.svg)](https://github.com/GetStream/stream-code-go/actions/workflows/ci.yml)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Open-source multi-model Go terminal coding agent running on [Stream Agents](https://github.com/GetStream/Agents) (`github.com/GetStream/stream-agents-go`). One Go SDK for all models, no local backend to host.
 
 ![Stream Code demo](assets/demo.gif)
 
 ## Quick Start
 
-Requires **Go 1.25+**. No local backend to run: this CLI connects directly to Stream's hosted production API, where one key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
+Requires **Go 1.26+**. No local backend to run: this CLI connects directly to Stream's hosted production API, where one key routes Anthropic, OpenAI, Google, xAI, DeepSeek, Kimi, and Gemma models.
 
 ### 1. Clone the repo
 
@@ -78,6 +82,35 @@ stream-code-go                                  # reads ./.env or ~/.stream-code
 | `Tab` · `@file` | Inline ghost completion + Tab autocomplete for `/commands`, `/skills`, args & workspace `@files` |
 | `PgUp/PgDn` · `Esc` | Scroll transcript · cancel active generation/subagents without exiting (`Ctrl+U` clears input) |
 
+## Flags
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `-demo` | `false` | Run on `./challenge` in an isolated temp sandbox (protects `*_test.go`) |
+| `-sandbox` | `false` | Copy `-dir` to an isolated temp directory before running |
+| `-dir` | `.` | Target working directory |
+| `-model` | `anthropic/claude-opus-5-6` | Starting LLM (swap anytime via `/model`) |
+| `-mode` | `agent` | Starting mode: `agent`, `ask`, `plan`, or `multitask` |
+| `-approval` | `manual` | Edit/command approval policy: `manual` or `auto` |
+| `-theme` | `auto` | Color theme: `auto` (detects light/dark terminal), `dark`, or `light` |
+
+## Codebase Layout
+
+| File | Responsibility |
+| --- | --- |
+| `main.go` | CLI flags, `.env` loading, embedded default `agent/` configs & skills |
+| `models.go` | Model & mode catalogs, UI events, custom subagent markdown loader |
+| `orchestrator.go` | Stream Agents session lifecycle, `/model` hot-swap, `/context`, tool registry, parallel worker subagents |
+| `workspace.go` | Symlink-safe path checks, search, surgical edits, diffs, bounded command execution |
+| `proc_unix.go` | Process-group isolation so `Esc` and timeouts kill child process trees cleanly |
+| `tui.go`, `tui_input.go`, `tui_view.go` | Bubble Tea state, line editor + Tab autocomplete, views & `/context` |
+| `markdown.go`, `theme.go` | Terminal Markdown renderer and adaptive light/dark palette |
+| `agent/` | Orchestrator & worker `agent.yaml`, instructions, and synced markdown skills |
+
 ## Build Your Own
 
 Drop `*.md` skills into `agent/orchestrator/skills/` (or `.stream-code/skills/`), optional custom subagents into `agent/agents/` (or `.stream-code/agents/`), or bind MCP/HTTP connectors in `agent/orchestrator/agent.yaml`. See the [Stream Agents Go Quickstart](https://getstream.io/agents/docs/quickstart/?server=go-golang).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

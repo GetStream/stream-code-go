@@ -311,9 +311,10 @@ func wrapStyledMarkdown(s string, width int, plainStyle lipgloss.Style) []string
 			continue
 		}
 		style := plainStyle
-		if sp.kind == 2 {
+		switch sp.kind {
+		case 2:
 			style = boldStyle
-		} else if sp.kind == 3 {
+		case 3:
 			style = italicStyle
 		}
 		parts := strings.Fields(sp.text)
