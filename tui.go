@@ -1510,13 +1510,13 @@ func (m *cliModel) classifyInputRunes(r []rune) []inputTokenKind {
 func styleForInputToken(k inputTokenKind, boldPlain bool) lipgloss.Style {
 	switch k {
 	case tokSkill:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF6E")).Background(lipgloss.Color("#3B2614")).Bold(true)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#F4A261")).Bold(true)
 	case tokCommand:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Bold(true)
 	case tokModeCmd:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("#C084FC")).Bold(true)
 	case tokFile:
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC")).Background(lipgloss.Color("#162C42")).Bold(true)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC")).Bold(true)
 	default:
 		st := lipgloss.NewStyle().Foreground(lipgloss.Color("#F8FAFC"))
 		if boldPlain {
@@ -1569,12 +1569,7 @@ func (m *cliModel) renderHighlightedLines(text string, width int, boldPlain bool
 				k = tokFile
 			}
 		}
-		var rendered string
-		if k == tokSkill || k == tokFile {
-			rendered = styleForInputToken(k, boldPlain).Render(" " + w + " ")
-		} else {
-			rendered = styleForInputToken(k, boldPlain).Render(w)
-		}
+		rendered := styleForInputToken(k, boldPlain).Render(w)
 		visW := lipgloss.Width(rendered)
 		if curW == 0 {
 			cur.WriteString(rendered)
@@ -1766,10 +1761,9 @@ func (m *cliModel) renderTranscript(w int) []string {
 				dim.Render(fmt.Sprintf(" (%d loaded)", len(b.Skills)))
 			lines = append(lines, " "+head)
 			for _, sk := range b.Skills {
-				name := styleForInputToken(tokSkill, false).Render(" /" + sk.Name + " ")
-				pad := strings.Repeat(" ", max(1, 26-len(sk.Name)-3))
+				name := styleForInputToken(tokSkill, false).Render(fmt.Sprintf("%-25s", "/"+sk.Name))
 				desc := dim.Render(truncateStr(sk.Description, max(30, w-34)))
-				lines = append(lines, fmt.Sprintf("   %s%s%s", name, pad, desc))
+				lines = append(lines, fmt.Sprintf("   %s %s", name, desc))
 			}
 			lines = append(lines, "   "+dim.Render("Add any *.md skill to skills/ and Stream Agents syncs it automatically."))
 

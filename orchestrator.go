@@ -362,7 +362,7 @@ func (e *runtimeEngine) openOrchestratorSession(ctx context.Context, model strin
 		Agent:         "stream-code-orchestrator",
 		LLM:           model,
 		MaxToolRounds: 10,
-		ToolTimeout:   90 * time.Second,
+		ToolTimeout:   130 * time.Second,
 		Backend:       e.backend,
 		Logger:        logger,
 	})
@@ -1087,7 +1087,7 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 
 func (e *runtimeEngine) runWorkerSubagent(ctx context.Context, batchID, idx int, task subagentTask) subagentResult {
 	start := time.Now()
-	workerCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	workerCtx, cancel := context.WithTimeout(ctx, 115*time.Second)
 	defer cancel()
 
 	emitStep := func(step string) {

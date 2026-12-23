@@ -290,7 +290,7 @@ func parseInlineCodeOnly(s string) []mdSpan {
 }
 
 func wrapStyledMarkdown(s string, width int, plainStyle lipgloss.Style) []string {
-	codeStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC")).Background(lipgloss.Color("#1E293B"))
+	codeStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3FC"))
 	boldStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
 	italicStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Italic(true)
 
@@ -302,10 +302,12 @@ func wrapStyledMarkdown(s string, width int, plainStyle lipgloss.Style) []string
 	}
 
 	var words []styledWord
+	prevEndsOpen := false
 	for _, sp := range spans {
 		if sp.kind == 1 {
-			rtxt := codeStyle.Render(" " + sp.text + " ")
-			words = append(words, styledWord{rendered: rtxt, visW: lipgloss.Width(rtxt)})
+			rtxt := codeStyle.Render(sp.text)
+			words = append(words, styledWord{rendered: rtxt, visW: lipgloss.Width(rtxt), joinPrev: prevEndsOpen})
+			prevEndsOpen = false
 			continue
 		}
 		style := plainStyle
@@ -317,9 +319,16 @@ func wrapStyledMarkdown(s string, width int, plainStyle lipgloss.Style) []string
 		parts := strings.Fields(sp.text)
 		leadingSpace := strings.HasPrefix(sp.text, " ")
 		for idx, p := range parts {
-			join := idx == 0 && !leadingSpace && len(words) > 0 && isPunctPrefix(p)
+			join := idx == 0 && !leadingSpace && len(words) > 0 && (isPunctPrefix(p) || prevEndsOpen)
 			rtxt := style.Render(p)
 			words = append(words, styledWord{rendered: rtxt, visW: lipgloss.Width(rtxt), joinPrev: join})
+			prevEndsOpen = false
+		}
+		if len(parts) > 0 && !strings.HasSuffix(sp.text, " ") {
+			last := parts[len(parts)-1]
+			if strings.HasSuffix(last, "(") || strings.HasSuffix(last, "[") || strings.HasSuffix(last, "/") {
+				prevEndsOpen = true
+			}
 		}
 	}
 	if len(words) == 0 {
