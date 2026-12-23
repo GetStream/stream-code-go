@@ -3,12 +3,15 @@ package main
 import (
 	"bufio"
 	"context"
+	"embed"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,12 +19,19 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+//go:embed agent/orchestrator agent/worker
+var embeddedAgentFS embed.FS
+
 func main() {
 	loadDotEnv(".env")
+	if home, err := os.UserHomeDir(); err == nil {
+		loadDotEnv(filepath.Join(home, ".stream-code", ".env"))
+	}
 
-	dir := flag.String("dir", "./challenge", "Go workspace directory to work on")
-	inPlace := flag.Bool("inplace", false, "edit files in -dir directly instead of an isolated temp copy")
-	agentDir := flag.String("agent-dir", "./agent", "path to agent config directory")
+	dir := flag.String("dir", ".", "working directory (defaults to current folder)")
+	sandbox := flag.Bool("sandbox", false, "work on an isolated temp copy instead of editing files in place")
+	demo := flag.Bool("demo", false, "run on the bundled ./challenge sample package in a safe temp sandbox")
+	agentDir := flag.String("agent-dir", "", "path to custom agent config directory (defaults to ./agent or embedded)")
 	startModel := flag.String("model", "anthropic/claude-opus-5-6", "initial active model")
 	startMode := flag.String("mode", string(modeAgent), "initial mode: agent, ask, plan, or multitask")
 	startApproval := flag.String("approval", string(approvalManual), "edit approval policy: manual or auto")
@@ -38,20 +48,36 @@ Stream Code connects directly to Stream's hosted production API (no local backen
     getstream init --guest && getstream env --target web
     go run .
 
-  Or via Dashboard:
+  Or save keys globally in ~/.stream-code/.env to run from any folder:
     1. Sign up free: https://dashboard.getstream.io/signup/
-    2. cp .env.example .env  (paste your App Key & Secret)
-    3. go run .
+    2. Put STREAM_API_KEY=... and STREAM_API_SECRET=... in .env (or ~/.stream-code/.env)
+    3. Run stream-code-go (or go run .) in any project folder
 `)
 		os.Exit(1)
 	}
 
-	ws, err := openWorkspace(*dir, *inPlace)
+	targetDir := *dir
+	inPlace := !*sandbox
+	if *demo {
+		if targetDir == "." {
+			targetDir = "./challenge"
+		}
+		inPlace = false
+	}
+
+	ws, err := openWorkspace(targetDir, inPlace)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	defer ws.cleanup()
+
+	resolvedAgentDir, cleanupAgent, err := resolveAgentDir(*agentDir, ws.sourceRoot)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer cleanupAgent()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -62,15 +88,15 @@ Stream Code connects directly to Stream's hosted production API (no local backen
 	initApproval := parseApprovalPolicy(*startApproval)
 
 	if *plain {
-		os.Exit(runPlainTest(ctx, backend, *agentDir, ws, *startModel))
+		os.Exit(runPlainTest(ctx, backend, resolvedAgentDir, ws, *startModel))
 	}
 
 	// Keep the terminal screen clean for Bubble Tea (prevent SDK warnings on stderr).
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	events := make(chan uiEvent, 256)
-	model := newCLIModel(ctx, *dir, *startModel, initMode, initApproval, events)
-	engine := newRuntimeEngine(backend, *agentDir, ws, *startModel, initMode, initApproval, func(ev uiEvent) {
+	model := newCLIModel(ctx, formatDisplayDir(ws.sourceRoot), ws.tempCopy, *startModel, initMode, initApproval, events)
+	engine := newRuntimeEngine(backend, resolvedAgentDir, ws, *startModel, initMode, initApproval, func(ev uiEvent) {
 		select {
 		case events <- ev:
 		case <-ctx.Done():
@@ -83,6 +109,88 @@ Stream Code connects directly to Stream's hosted production API (no local backen
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// resolveAgentDir uses an explicit -agent-dir or local ./agent folder when present;
+// otherwise it materializes the embedded agent configs into a temp directory so
+// an installed binary works from any working directory on the machine.
+func resolveAgentDir(explicit, workDir string) (string, func(), error) {
+	noop := func() {}
+	if explicit != "" {
+		return explicit, noop, nil
+	}
+	if _, err := os.Stat(filepath.Join("agent", "orchestrator", "agent.yaml")); err == nil {
+		return "./agent", noop, nil
+	}
+	tmp, err := os.MkdirTemp("", "stream-code-agent-*")
+	if err != nil {
+		return "", noop, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	err = fs.WalkDir(embeddedAgentFS, "agent", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel := strings.TrimPrefix(p, "agent")
+		rel = strings.TrimPrefix(rel, "/")
+		if rel == "" {
+			return nil
+		}
+		dst := filepath.Join(tmp, filepath.FromSlash(rel))
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		data, err := embeddedAgentFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0o644)
+	})
+	if err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	// Overlay optional project or global user skills (.stream-code/skills/*.md).
+	var extraSkillDirs []string
+	if home, err := os.UserHomeDir(); err == nil {
+		extraSkillDirs = append(extraSkillDirs, filepath.Join(home, ".stream-code", "skills"))
+	}
+	if workDir != "" {
+		extraSkillDirs = append(extraSkillDirs, filepath.Join(workDir, ".stream-code", "skills"))
+	}
+	dstSkills := filepath.Join(tmp, "orchestrator", "skills")
+	for _, sdir := range extraSkillDirs {
+		entries, err := os.ReadDir(sdir)
+		if err != nil {
+			continue
+		}
+		_ = os.MkdirAll(dstSkills, 0o755)
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+				continue
+			}
+			if data, err := os.ReadFile(filepath.Join(sdir, ent.Name())); err == nil {
+				_ = os.WriteFile(filepath.Join(dstSkills, ent.Name()), data, 0o644)
+			}
+		}
+	}
+	return tmp, cleanup, nil
+}
+
+func formatDisplayDir(absPath string) string {
+	clean := filepath.Clean(absPath)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if clean == home {
+			return "~"
+		}
+		if strings.HasPrefix(clean, home+string(filepath.Separator)) {
+			return "~" + clean[len(home):]
+		}
+	}
+	return clean
 }
 
 func runPlainTest(ctx context.Context, backend stream.Backend, agentDir string, ws *workspace, startModel string) int {

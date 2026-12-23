@@ -1,6 +1,6 @@
 name: stream-code-worker
-description: Specialist subagent spawned by stream-code-orchestrator on any routed frontier model.
+description: General-purpose coding subagent spawned by stream-code-orchestrator on any routed model.
 tools:
   - name: workspace
     loading: full
-    tools: [list_files, read_file, write_file, run_go_test]
+    tools: [list_files, search_files, read_file, edit_file, write_file, run_command, run_go_test]

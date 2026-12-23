@@ -26,25 +26,31 @@ getstream env --target web                      # write STREAM_API_KEY and STREA
 
 *(Prefer the web dashboard? Sign up at [dashboard.getstream.io/signup](https://dashboard.getstream.io/signup/), run `cp .env.example .env`, and paste your `STREAM_API_KEY` and `STREAM_API_SECRET`. Run `getstream claim` anytime to keep a guest app.)*
 
-### 3. Start Stream Code
+### 3. Run Stream Code
+
+Run on the bundled Go concurrency challenge in a safe temp sandbox:
 
 ```bash
-go run .
+go run . -demo
 ```
 
-This opens the TUI on `./challenge` (a small Go package with concurrency bugs to try it out). To run on your own Go package instead:
+Or run directly in the current directory (or install once and run inside **any** project folder — default configs and skills are embedded in the binary):
 
 ```bash
-go run . -dir ./path/to/pkg -inplace
+go install .
+cd /path/to/your/project
+stream-code-go                                  # reads ./.env or ~/.stream-code/.env
 ```
+
+*(Add `-sandbox` anytime to test edits on an isolated temp copy without touching your repo.)*
 
 ## Screenshots
 
-| Workflow Modes (`/mode`, `Shift+Tab`) | Edit Approvals (`/approval`) |
+| Workflow Modes (`/mode`, `Shift+Tab`) | Approval Preview (`/approval`) |
 | --- | --- |
 | ![Modes](assets/modes.jpg) | ![Approvals](assets/approval.jpg) |
 
-| Parallel Subagents (`Multitask`) | Live Context & Open Models (`/context`) |
+| Parallel Subagents & Highlighted `/skills` + `@file` | Open Models & Live `/context` |
 | --- | --- |
 | ![Multitask](assets/multitask.jpg) | ![Context](assets/context.jpg) |
 
@@ -52,24 +58,26 @@ go run . -dir ./path/to/pkg -inplace
 
 | Mode | Behavior |
 | --- | --- |
-| `Agent` *(default)* | Single-agent direct coding (`read`, `edit`, `go test -race`) |
-| `Ask` | Read-only codebase Q&A |
-| `Plan` | Read-only exploration & step-by-step plan |
-| `Multitask` | Decomposes tasks dynamically across parallel general-purpose (or custom) subagents on any routed model |
+| `Agent` *(default)* | Single-agent coding (`list_files`, `search_files`, `read_file`, `edit_file`, `write_file`, `run_command`, `run_go_test`) |
+| `Ask` | Read-only codebase Q&A (`list_files`, `search_files`, `read_file` only) |
+| `Plan` | Read-only exploration & step-by-step plan before edits |
+| `Multitask` | Spawns parallel general-purpose (or custom) subagents across any routed models |
 
-## Commands
+## Commands & Shortcuts
 
-| Command | What it does |
+| Command / Key | What it does |
 | --- | --- |
 | `/model` | Hot-swap active model mid-session (`Opus 5.6`, `GPT-6.3 Astra`, `Gemini 4`, `Grok 4.7`, `DeepSeek V4.1`, `Kimi K3.1 Pro`, `Gemma 4 26B`) via `session.Update` |
-| `/mode` | Switch mode (`Agent`, `Ask`, `Plan`, `Multitask`) |
-| `/approval` | Toggle `manual` (`[y]` allow once · `[a]` auto-accept · `[n]` deny) vs `auto-accept` |
-| `/context` | Inspect live context window, prompt token split, cost & models verified by the router (`GET /v1/agents/sessions/{id}/tokens`) |
-| `/skills` | List markdown skills synced from `agent/orchestrator/skills/` via `agent.Sync()` |
+| `/mode` · `Shift+Tab` | Switch mode (`Agent`, `Ask`, `Plan`, `Multitask`) |
+| `/approval` | Toggle `manual` (`[y]` allow once · `[a]` auto-accept · `[n]` deny, with live diff/command preview) vs `auto-accept` |
+| `/context` | Live context window bar, prompt token split, cost & router-verified models (`GET /v1/agents/sessions/{id}/tokens`) |
+| `/skills` · `/agents` | List synced markdown skills and built-in/custom subagents |
 | `/mcp` | List live built-in & custom MCP/OAuth connectors (`GET /v1/agents/connectors`) |
-| `/diff` | Colorized diff of workspace changes |
-| `/test` | Run `go test -race -count=1 ./...` live |
+| `/diff` · `/test` | Colorized diff of workspace changes · live `go test -race -count=1 ./...` |
+| `/clear` · `/help` | Start a fresh session on the active model · keyboard shortcuts reference |
+| `Tab` · `@file` | Inline ghost completion + Tab autocomplete for `/commands`, `/skills`, args & workspace `@files` |
+| `PgUp/PgDn` · `Esc` | Scroll transcript · cancel active generation/subagents without exiting (`Ctrl+U` clears input) |
 
 ## Build Your Own
 
-Drop `*.md` skills into `agent/orchestrator/skills/`, optional custom subagents into `agent/agents/` (a general-purpose worker is built in), or bind MCP/HTTP connectors in `agent/orchestrator/agent.yaml`. See the [Stream Agents Go Quickstart](https://getstream.io/agents/docs/quickstart/?server=go-golang).
+Drop `*.md` skills into `agent/orchestrator/skills/` (or `.stream-code/skills/`), optional custom subagents into `agent/agents/` (or `.stream-code/agents/`), or bind MCP/HTTP connectors in `agent/orchestrator/agent.yaml`. See the [Stream Agents Go Quickstart](https://getstream.io/agents/docs/quickstart/?server=go-golang).

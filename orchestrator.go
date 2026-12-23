@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -101,26 +102,26 @@ type modelUsageRow struct {
 }
 
 type contextSnapshot struct {
-	SessionID         string
-	ActiveModel       string
-	RouterModel       string
-	ContextWindow     int64
-	ContextTruncated  bool
-	SkillsCount       int
-	ToolsCount        int
-	ConnectorsCount   int
-	Requests          int64
-	CurrentPrompt     int64
-	CurrentInst       int64
-	CurrentToolDefs   int64
-	CurrentMessages   int64
-	CurrentToolUse    int64
-	TotalInput        int64
-	TotalCachedInput  int64
-	TotalOutput       int64
-	TotalCostMicros   int64
-	Models            []modelUsageRow
-	Err               string
+	SessionID        string
+	ActiveModel      string
+	RouterModel      string
+	ContextWindow    int64
+	ContextTruncated bool
+	SkillsCount      int
+	ToolsCount       int
+	ConnectorsCount  int
+	Requests         int64
+	CurrentPrompt    int64
+	CurrentInst      int64
+	CurrentToolDefs  int64
+	CurrentMessages  int64
+	CurrentToolUse   int64
+	TotalInput       int64
+	TotalCachedInput int64
+	TotalOutput      int64
+	TotalCostMicros  int64
+	Models           []modelUsageRow
+	Err              string
 }
 
 type agentMode string
@@ -142,7 +143,7 @@ type modeOption struct {
 }
 
 var availableModes = []modeOption{
-	{ID: modeAgent, Icon: "●", Label: "Agent", Short: "● Agent", Desc: "Single-agent direct coding (read, edit, test)", Color: "#38BDF8"},
+	{ID: modeAgent, Icon: "●", Label: "Agent", Short: "● Agent", Desc: "Single-agent direct coding (read, search, edit, run)", Color: "#38BDF8"},
 	{ID: modeAsk, Icon: "○", Label: "Ask (read-only)", Short: "○ Ask", Desc: "Read-only codebase Q&A (no file edits or commands)", Color: "#22D3EE"},
 	{ID: modePlan, Icon: "◈", Label: "Plan (read-only)", Short: "◈ Plan", Desc: "Read-only exploration & step-by-step plan before edits", Color: "#FBBF24"},
 	{ID: modeMultitask, Icon: "✦", Label: "Multitask", Short: "✦ Multitask", Desc: "Parallel cross-provider Orchestrator subagents", Color: "#C084FC"},
@@ -182,9 +183,10 @@ const (
 )
 
 type approvalRequest struct {
-	Action string
-	Detail string
-	Resp   chan approvalDecision
+	Action  string
+	Detail  string
+	Preview []string
+	Resp    chan approvalDecision
 }
 
 type uiEventKind int
@@ -200,6 +202,8 @@ const (
 	uiSwapped
 	uiApprovalReq
 	uiApprovalChanged
+	uiSessionReset
+	uiTurnCancelled
 	uiError
 )
 
@@ -231,17 +235,23 @@ type runtimeEngine struct {
 	ws       *workspace
 	emit     func(uiEvent)
 
-	mu         sync.Mutex
-	model      string
-	mode       agentMode
-	approval   approvalPolicy
-	session    *agents.Session
-	sessionID  string
+	mu           sync.Mutex
+	model        string
+	mode         agentMode
+	approval     approvalPolicy
+	session      *agents.Session
+	sessionID    string
 	apiClient    *acceleration.ClientWithResponses
 	skills       []skillInfo
 	connectors   []connectorInfo
 	customAgents map[string]customSubagent
 	batchSeq     int
+
+	turnMu       sync.Mutex
+	turnCtx      context.Context
+	turnCancel   context.CancelFunc
+	turnGen      uint64
+	cancelledGen uint64
 }
 
 func newRuntimeEngine(backend stream.Backend, agentDir string, ws *workspace, startModel string, startMode agentMode, startApproval approvalPolicy, emit func(uiEvent)) *runtimeEngine {
@@ -308,38 +318,20 @@ func (e *runtimeEngine) Start(ctx context.Context) error {
 
 	conns := fetchConnectors(ctx, apiClient, "")
 	customAgents := loadCustomSubagents(filepath.Join(e.agentDir, "agents"))
-
-	orchID := fmt.Sprintf("sc-orch-%d", time.Now().UnixNano())
-	pipeline := stream.Accelerated(stream.Config{
-		Agent:         "stream-code-orchestrator",
-		LLM:           e.model,
-		MaxToolRounds: 8,
-		ToolTimeout:   90 * time.Second,
-		Backend:       e.backend,
-		Logger:        logger,
-	})
-	orch, err := agents.New(agents.Options{
-		Name:   "stream-code-orchestrator",
-		UserID: orchID,
-		LLM:    pipeline,
-		Logger: logger,
-	})
-	if err != nil {
-		return err
+	if home, err := os.UserHomeDir(); err == nil {
+		for k, v := range loadCustomSubagents(filepath.Join(home, ".stream-code", "agents")) {
+			customAgents[k] = v
+		}
+	}
+	if e.ws != nil && e.ws.sourceRoot != "" {
+		for k, v := range loadCustomSubagents(filepath.Join(e.ws.sourceRoot, ".stream-code", "agents")) {
+			customAgents[k] = v
+		}
 	}
 
-	e.registerOrchestratorTools(orch.Tools())
-
-	modelCopy := e.model
-	sess, err := orch.Chat(ctx, agents.SessionOptions{
-		AgentID: orchID,
-		Title:   "Stream Code",
-		ModelOverwrites: &acceleration.ModelOverwrites{
-			Llm: &modelCopy,
-		},
-	})
+	sess, err := e.openOrchestratorSession(ctx, e.model)
 	if err != nil {
-		return fmt.Errorf("open orchestrator session: %w", err)
+		return err
 	}
 
 	e.mu.Lock()
@@ -363,6 +355,136 @@ func (e *runtimeEngine) Start(ctx context.Context) error {
 	return nil
 }
 
+func (e *runtimeEngine) openOrchestratorSession(ctx context.Context, model string) (*agents.Session, error) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	orchID := fmt.Sprintf("sc-orch-%d", time.Now().UnixNano())
+	pipeline := stream.Accelerated(stream.Config{
+		Agent:         "stream-code-orchestrator",
+		LLM:           model,
+		MaxToolRounds: 10,
+		ToolTimeout:   90 * time.Second,
+		Backend:       e.backend,
+		Logger:        logger,
+	})
+	orch, err := agents.New(agents.Options{
+		Name:   "stream-code-orchestrator",
+		UserID: orchID,
+		LLM:    pipeline,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	e.registerOrchestratorTools(orch.Tools())
+
+	modelCopy := model
+	sess, err := orch.Chat(ctx, agents.SessionOptions{
+		AgentID: orchID,
+		Title:   "Stream Code",
+		ModelOverwrites: &acceleration.ModelOverwrites{
+			Llm: &modelCopy,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open orchestrator session: %w", err)
+	}
+	return sess, nil
+}
+
+// ResetSession starts a fresh server-side session on the active model (/clear).
+func (e *runtimeEngine) ResetSession(ctx context.Context) (string, error) {
+	e.CancelTurn()
+
+	e.mu.Lock()
+	oldSess := e.session
+	curModel := e.model
+	e.mu.Unlock()
+
+	newSess, err := e.openOrchestratorSession(ctx, curModel)
+	if err != nil {
+		return "", err
+	}
+
+	e.mu.Lock()
+	e.session = newSess
+	e.sessionID = newSess.ID()
+	e.mu.Unlock()
+
+	if oldSess != nil {
+		go func(s *agents.Session) {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = s.Close(closeCtx)
+		}(oldSess)
+	}
+
+	go e.pumpOrchestratorEvents(newSess)
+
+	e.emit(uiEvent{
+		Kind:      uiSessionReset,
+		SessionID: newSess.ID(),
+		Model:     curModel,
+	})
+	return newSess.ID(), nil
+}
+
+func (e *runtimeEngine) isCurrentSession(sess *agents.Session) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.session == sess
+}
+
+func (e *runtimeEngine) beginTurn() uint64 {
+	e.turnMu.Lock()
+	defer e.turnMu.Unlock()
+	if e.turnCancel != nil {
+		e.turnCancel()
+	}
+	e.turnCtx, e.turnCancel = context.WithCancel(context.Background())
+	e.turnGen++
+	return e.turnGen
+}
+
+func (e *runtimeEngine) isTurnCancelled() bool {
+	e.turnMu.Lock()
+	defer e.turnMu.Unlock()
+	return e.turnGen > 0 && e.cancelledGen == e.turnGen
+}
+
+func (e *runtimeEngine) turnContext(parent context.Context) (context.Context, context.CancelFunc) {
+	e.turnMu.Lock()
+	tctx := e.turnCtx
+	e.turnMu.Unlock()
+	ctx, cancel := context.WithCancel(parent)
+	if tctx == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(tctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// CancelTurn aborts any active subagents, tools, or in-flight model generation (Esc).
+func (e *runtimeEngine) CancelTurn() {
+	e.turnMu.Lock()
+	if e.turnCancel != nil {
+		e.turnCancel()
+	}
+	e.cancelledGen = e.turnGen
+	e.turnMu.Unlock()
+
+	e.mu.Lock()
+	sess := e.session
+	e.mu.Unlock()
+	if sess != nil {
+		_ = sess.Interrupt()
+	}
+	e.emit(uiEvent{Kind: uiTurnCancelled})
+}
+
 func (e *runtimeEngine) ListConnectors(ctx context.Context, query string) []connectorInfo {
 	e.mu.Lock()
 	cli := e.apiClient
@@ -384,6 +506,25 @@ func (e *runtimeEngine) Skills() []skillInfo {
 	return append([]skillInfo(nil), e.skills...)
 }
 
+func (e *runtimeEngine) CustomAgents() []customSubagent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]customSubagent, 0, len(e.customAgents))
+	for _, ca := range e.customAgents {
+		out = append(out, ca)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (e *runtimeEngine) Files() []string {
+	if e == nil || e.ws == nil {
+		return nil
+	}
+	files, _ := e.ws.listFiles()
+	return files
+}
+
 // FetchContext reads live server-side session state and token breakdown
 // (GET /v1/agents/sessions/{id} and GET /v1/agents/sessions/{id}/tokens).
 func (e *runtimeEngine) FetchContext(ctx context.Context) contextSnapshot {
@@ -402,7 +543,7 @@ func (e *runtimeEngine) FetchContext(ctx context.Context) contextSnapshot {
 		RouterModel:     activeModel,
 		ContextWindow:   meta.ContextWindow,
 		SkillsCount:     skillsCount,
-		ToolsCount:      5,
+		ToolsCount:      8,
 		ConnectorsCount: connsCount,
 	}
 	if cli == nil || sid == "" {
@@ -532,6 +673,12 @@ func fetchConnectors(ctx context.Context, cli *acceleration.ClientWithResponses,
 }
 
 func (e *runtimeEngine) Close() {
+	e.turnMu.Lock()
+	if e.turnCancel != nil {
+		e.turnCancel()
+	}
+	e.turnMu.Unlock()
+
 	e.mu.Lock()
 	sess := e.session
 	e.mu.Unlock()
@@ -568,14 +715,15 @@ func (e *runtimeEngine) SetApproval(p approvalPolicy) approvalPolicy {
 	return p
 }
 
-func (e *runtimeEngine) requestApproval(ctx context.Context, action, detail string) error {
+func (e *runtimeEngine) requestApproval(ctx context.Context, action, detail string, preview []string) error {
 	if e.Approval() == approvalAuto {
 		return nil
 	}
 	req := &approvalRequest{
-		Action: action,
-		Detail: detail,
-		Resp:   make(chan approvalDecision, 1),
+		Action:  action,
+		Detail:  detail,
+		Preview: preview,
+		Resp:    make(chan approvalDecision, 1),
 	}
 	e.emit(uiEvent{Kind: uiApprovalReq, Approval: req})
 	select {
@@ -604,6 +752,7 @@ func (e *runtimeEngine) SendPrompt(ctx context.Context, text string) error {
 	if sess == nil {
 		return errors.New("session not ready")
 	}
+	e.beginTurn()
 	modeTag := "AGENT"
 	switch curMode {
 	case modeAsk:
@@ -625,6 +774,7 @@ func (e *runtimeEngine) SendPrompt(ctx context.Context, text string) error {
 				names = append(names, ca.Name)
 			}
 		}
+		sort.Strings(names)
 		extra = " | CUSTOM_AGENTS: " + strings.Join(names, ", ")
 	}
 	e.mu.Unlock()
@@ -673,6 +823,15 @@ func (e *runtimeEngine) SwapModel(ctx context.Context, newModel string) (time.Du
 func (e *runtimeEngine) pumpOrchestratorEvents(sess *agents.Session) {
 	var turnStart time.Time
 	for ev := range sess.Events() {
+		if !e.isCurrentSession(sess) {
+			return
+		}
+		if e.isTurnCancelled() {
+			if ev.Kind == "responded" || ev.Kind == "error" {
+				turnStart = time.Time{}
+			}
+			continue
+		}
 		switch ev.Kind {
 		case "responding":
 			if turnStart.IsZero() {
@@ -715,6 +874,9 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 		func(ctx context.Context, in struct {
 			Tasks []subagentTask `json:"tasks" schema:"list of parallel subagents to spawn (each with role, model, prompt, read_only)"`
 		}) (any, error) {
+			tctx, cancel := e.turnContext(ctx)
+			defer cancel()
+
 			if e.Mode() != modeMultitask {
 				return nil, fmt.Errorf("multitask mode is off (active mode: %s); work directly according to the active mode", e.Mode())
 			}
@@ -744,16 +906,20 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 			}
 
 			hasWriter := false
+			var preview []string
 			for _, t := range in.Tasks {
+				access := "read-only"
 				if !t.ReadOnly {
 					hasWriter = true
-					break
+					access = "write"
 				}
+				preview = append(preview, fmt.Sprintf("• [%s] %s (%s)", t.Role, modelByID(t.Model).Label, access))
 			}
 			if hasWriter {
-				if err := e.requestApproval(ctx,
+				if err := e.requestApproval(tctx,
 					fmt.Sprintf("Multitask (%d subagents)", len(in.Tasks)),
-					"Spawns write-enabled coder subagent (edits Go files + runs go test -race)",
+					"Spawns write-enabled subagent(s) in parallel",
+					preview,
 				); err != nil {
 					return nil, err
 				}
@@ -776,7 +942,7 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 				wg.Add(1)
 				go func(idx int, t subagentTask) {
 					defer wg.Done()
-					results[idx] = e.runWorkerSubagent(ctx, batchID, idx, t)
+					results[idx] = e.runWorkerSubagent(tctx, batchID, idx, t)
 				}(i, task)
 			}
 			wg.Wait()
@@ -794,6 +960,24 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 			return map[string]any{"files": files}, nil
 		})
 
+	_ = tools.Register(reg, "search_files",
+		"Search text or regex across files in the workspace (like grep)",
+		func(_ context.Context, in struct {
+			Query string `json:"query" schema:"text or regular expression to search for"`
+			Glob  string `json:"glob,omitempty" schema:"optional file glob filter, e.g. *.go or *.ts"`
+		}) (any, error) {
+			label := fmt.Sprintf("Search(%q)", in.Query)
+			if in.Glob != "" {
+				label = fmt.Sprintf("Search(%q, %s)", in.Query, in.Glob)
+			}
+			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: label})
+			matches, truncated, err := e.ws.searchFiles(in.Query, in.Glob, 40)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"matches": matches, "count": len(matches), "truncated": truncated}, nil
+		})
+
 	_ = tools.Register(reg, "read_file",
 		"Read a file from the current workspace",
 		func(_ context.Context, in struct {
@@ -807,33 +991,95 @@ func (e *runtimeEngine) registerOrchestratorTools(reg *tools.Registry) {
 			return map[string]any{"path": in.Path, "content": content}, nil
 		})
 
-	_ = tools.Register(reg, "write_file",
-		"Write updated Go source code to a non-test file in the workspace",
+	_ = tools.Register(reg, "edit_file",
+		"Replace a unique exact snippet inside an existing workspace file (preferred for targeted edits)",
 		func(ctx context.Context, in struct {
-			Path    string `json:"path" schema:"relative path (cannot end in _test.go)"`
-			Content string `json:"content" schema:"complete updated Go file"`
+			Path    string `json:"path" schema:"relative path to the file"`
+			OldText string `json:"old_text" schema:"exact existing text to replace (must match uniquely)"`
+			NewText string `json:"new_text" schema:"replacement text"`
 		}) (any, error) {
+			tctx, cancel := e.turnContext(ctx)
+			defer cancel()
+
 			if m := e.Mode(); m == modeAsk || m == modePlan {
 				return nil, fmt.Errorf("%s mode is read-only; switch to Agent or Multitask mode to edit files", m)
 			}
-			if err := e.requestApproval(ctx, fmt.Sprintf("Edit(%s)", in.Path), "Write changes to workspace file"); err != nil {
+			preview, err := e.ws.previewEdit(in.Path, in.OldText, in.NewText)
+			if err != nil {
+				return nil, err
+			}
+			if err := e.requestApproval(tctx, fmt.Sprintf("Edit(%s)", in.Path), "Apply targeted edit to file", preview); err != nil {
 				return nil, err
 			}
 			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: fmt.Sprintf("Edit(%s)", in.Path)})
+			diffStr, err := e.ws.editFile(in.Path, in.OldText, in.NewText)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "path": in.Path, "diff": diffStr}, nil
+		})
+
+	_ = tools.Register(reg, "write_file",
+		"Create a new file or replace the full contents of a workspace file",
+		func(ctx context.Context, in struct {
+			Path    string `json:"path" schema:"relative path inside workspace"`
+			Content string `json:"content" schema:"complete file content"`
+		}) (any, error) {
+			tctx, cancel := e.turnContext(ctx)
+			defer cancel()
+
+			if m := e.Mode(); m == modeAsk || m == modePlan {
+				return nil, fmt.Errorf("%s mode is read-only; switch to Agent or Multitask mode to edit files", m)
+			}
+			preview, err := e.ws.previewWrite(in.Path, in.Content)
+			if err != nil {
+				return nil, err
+			}
+			if err := e.requestApproval(tctx, fmt.Sprintf("Write(%s)", in.Path), "Write complete file contents", preview); err != nil {
+				return nil, err
+			}
+			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: fmt.Sprintf("Write(%s)", in.Path)})
 			if err := e.ws.writeFile(in.Path, in.Content); err != nil {
 				return nil, err
 			}
 			return map[string]any{"ok": true, "path": in.Path}, nil
 		})
 
+	_ = tools.Register(reg, "run_command",
+		"Run a shell command in the workspace root (builds, tests, linters, git status, etc.)",
+		func(ctx context.Context, in struct {
+			Command string `json:"command" schema:"shell command to run inside the workspace directory"`
+		}) (any, error) {
+			tctx, cancel := e.turnContext(ctx)
+			defer cancel()
+
+			if m := e.Mode(); m == modeAsk || m == modePlan {
+				return nil, fmt.Errorf("%s mode is read-only; switch to Agent mode to run commands", m)
+			}
+			cmdText := strings.TrimSpace(in.Command)
+			if cmdText == "" {
+				return nil, errors.New("command cannot be empty")
+			}
+			if err := e.requestApproval(tctx, "Bash", "Run shell command in workspace", []string{"$ " + cmdText}); err != nil {
+				return nil, err
+			}
+			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: fmt.Sprintf("Bash(%s)", truncateOneLine(cmdText, 64))})
+			res := e.ws.runCommand(tctx, cmdText)
+			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: fmt.Sprintf("Bash -> %s (%.1fs)", res.Summary, res.Duration.Seconds())})
+			return res, nil
+		})
+
 	_ = tools.Register(reg, "run_go_test",
 		"Run go test -race -count=1 ./... in the workspace",
 		func(ctx context.Context, _ struct{}) (any, error) {
+			tctx, cancel := e.turnContext(ctx)
+			defer cancel()
+
 			if m := e.Mode(); m == modeAsk || m == modePlan {
 				return nil, fmt.Errorf("%s mode is read-only; switch to Agent mode to run commands", m)
 			}
 			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: "Bash(go test -race ./...)"})
-			res := e.ws.runGoTest(ctx)
+			res := e.ws.runGoTest(tctx)
 			e.emit(uiEvent{Kind: uiOrchestratorTool, Step: fmt.Sprintf("Bash(go test -race) -> %s (%.1fs)", res.Summary, res.Duration.Seconds())})
 			return res, nil
 		})
@@ -890,9 +1136,9 @@ func (e *runtimeEngine) runWorkerSubagent(ctx context.Context, batchID, idx int,
 	}
 	defer sess.Close(context.WithoutCancel(ctx))
 
-	modeLine := "You may edit production files (never *_test.go) and must verify with run_go_test."
+	modeLine := "You may edit files (prefer edit_file for targeted changes, write_file for new/full files) and verify with run_go_test or run_command."
 	if task.ReadOnly {
-		modeLine = "READ-ONLY mode: inspect files only (do not edit), and reply in 1-2 short sentences."
+		modeLine = "READ-ONLY mode: inspect files only (do not edit or run commands), and reply in 1-2 short sentences."
 	}
 	customInstr := ""
 	e.mu.Lock()
@@ -911,7 +1157,11 @@ func (e *runtimeEngine) runWorkerSubagent(ctx context.Context, batchID, idx int,
 	for {
 		select {
 		case <-workerCtx.Done():
-			return e.finishWorker(batchID, idx, task, start, false, "", "", "timed out")
+			reason := "timed out"
+			if errors.Is(ctx.Err(), context.Canceled) {
+				reason = "cancelled"
+			}
+			return e.finishWorker(batchID, idx, task, start, false, "", "", reason)
 		case ev, ok := <-sess.Events():
 			if !ok {
 				goto done
@@ -940,11 +1190,14 @@ done:
 	}
 
 	if !task.ReadOnly {
-		emitStep("verifying go test -race...")
-		res := e.ws.runGoTest(context.WithoutCancel(ctx))
 		added, removed := e.ws.diffStats()
 		diffStr := fmt.Sprintf("+%d/-%d", added, removed)
-		return e.finishWorker(batchID, idx, task, start, res.Passed, diffStr, res.Summary, summary)
+		if _, err := e.ws.readFile("go.mod"); err == nil {
+			emitStep("verifying go test -race...")
+			res := e.ws.runGoTest(context.WithoutCancel(ctx))
+			return e.finishWorker(batchID, idx, task, start, res.Passed, diffStr, res.Summary, summary)
+		}
+		return e.finishWorker(batchID, idx, task, start, true, diffStr, "", summary)
 	}
 
 	return e.finishWorker(batchID, idx, task, start, true, "", "", summary)
@@ -980,7 +1233,7 @@ func (e *runtimeEngine) finishWorker(batchID, idx int, task subagentTask, start 
 }
 
 func (e *runtimeEngine) registerWorkerTools(reg *tools.Registry, readOnly bool, emitStep func(string)) {
-	_ = tools.Register(reg, "list_files", "List files in the Go workspace",
+	_ = tools.Register(reg, "list_files", "List files in the workspace",
 		func(_ context.Context, _ struct{}) (any, error) {
 			emitStep("ListFiles()")
 			files, err := e.ws.listFiles()
@@ -988,6 +1241,19 @@ func (e *runtimeEngine) registerWorkerTools(reg *tools.Registry, readOnly bool, 
 				return nil, err
 			}
 			return map[string]any{"files": files}, nil
+		})
+
+	_ = tools.Register(reg, "search_files", "Search text or regex across workspace files",
+		func(_ context.Context, in struct {
+			Query string `json:"query" schema:"text or regex to search for"`
+			Glob  string `json:"glob,omitempty" schema:"optional file glob filter, e.g. *.go"`
+		}) (any, error) {
+			emitStep(fmt.Sprintf("Search(%q)", in.Query))
+			matches, truncated, err := e.ws.searchFiles(in.Query, in.Glob, 40)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"matches": matches, "count": len(matches), "truncated": truncated}, nil
 		})
 
 	_ = tools.Register(reg, "read_file", "Read a file by relative path",
@@ -1008,19 +1274,50 @@ func (e *runtimeEngine) registerWorkerTools(reg *tools.Registry, readOnly bool, 
 			return map[string]any{"path": in.Path, "content": content}, nil
 		})
 
-	_ = tools.Register(reg, "write_file", "Write updated Go source code to a non-test file",
+	_ = tools.Register(reg, "edit_file", "Replace a unique exact snippet inside an existing file",
 		func(_ context.Context, in struct {
-			Path    string `json:"path" schema:"relative path (cannot end in _test.go)"`
-			Content string `json:"content" schema:"complete updated Go file"`
+			Path    string `json:"path" schema:"relative path"`
+			OldText string `json:"old_text" schema:"exact existing text to replace"`
+			NewText string `json:"new_text" schema:"replacement text"`
 		}) (any, error) {
 			if readOnly {
 				return nil, errors.New("subagent is read-only")
 			}
 			emitStep(fmt.Sprintf("Edit(%s)", in.Path))
+			diffStr, err := e.ws.editFile(in.Path, in.OldText, in.NewText)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "path": in.Path, "diff": diffStr}, nil
+		})
+
+	_ = tools.Register(reg, "write_file", "Create or rewrite a file in the workspace",
+		func(_ context.Context, in struct {
+			Path    string `json:"path" schema:"relative path"`
+			Content string `json:"content" schema:"complete file content"`
+		}) (any, error) {
+			if readOnly {
+				return nil, errors.New("subagent is read-only")
+			}
+			emitStep(fmt.Sprintf("Write(%s)", in.Path))
 			if err := e.ws.writeFile(in.Path, in.Content); err != nil {
 				return nil, err
 			}
 			return map[string]any{"ok": true, "path": in.Path}, nil
+		})
+
+	_ = tools.Register(reg, "run_command", "Run a shell command in the workspace root",
+		func(ctx context.Context, in struct {
+			Command string `json:"command" schema:"shell command to run"`
+		}) (any, error) {
+			if readOnly {
+				return nil, errors.New("read-only subagent cannot run commands")
+			}
+			cmdText := strings.TrimSpace(in.Command)
+			emitStep(fmt.Sprintf("Bash(%s)", truncateOneLine(cmdText, 48)))
+			res := e.ws.runCommand(ctx, cmdText)
+			emitStep(fmt.Sprintf("Bash -> %s", res.Summary))
+			return res, nil
 		})
 
 	_ = tools.Register(reg, "run_go_test", "Run go test -race -count=1 ./... in the workspace",
@@ -1033,6 +1330,15 @@ func (e *runtimeEngine) registerWorkerTools(reg *tools.Registry, readOnly bool, 
 			emitStep(fmt.Sprintf("Bash(go test -race) -> %s", res.Summary))
 			return res, nil
 		})
+}
+
+func truncateOneLine(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-1]) + "…"
 }
 
 // loadCustomSubagents loads optional user-defined subagents from agent/agents/*.md.
