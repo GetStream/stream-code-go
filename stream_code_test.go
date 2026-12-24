@@ -350,7 +350,8 @@ func TestRenderMarkdownPreservesStructure(t *testing.T) {
 }
 
 func TestLightAndDarkThemeSupport(t *testing.T) {
-	// 1. Every hex color referenced in any non-test Go source file must have an explicit light-theme mapping.
+	// 1. Every hex color referenced in any non-test Go source file must be explicitly
+	// classified in either nativeTextColors or lightPalette.
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}`)
 	goFiles, err := filepath.Glob("*.go")
 	if err != nil {
@@ -366,14 +367,17 @@ func TestLightAndDarkThemeSupport(t *testing.T) {
 		}
 		for _, match := range hexRe.FindAllString(string(data), -1) {
 			key := strings.ToUpper(match)
-			if _, ok := lightPalette[key]; !ok {
-				t.Errorf("%s uses %s which has no entry in lightPalette", fname, key)
+			_, isNative := nativeTextColors[key]
+			_, isMapped := lightPalette[key]
+			if !isNative && !isMapped {
+				t.Errorf("%s uses %s which is missing from nativeTextColors/lightPalette", fname, key)
 			}
 		}
 	}
 
-	// 2. Rendering header, model picker, and markdown under light mode must use dark ink
-	// (e.g. #0F172A -> 15;23;42) instead of invisible white-on-white (#F8FAFC -> 248;250;252).
+	// 2. Primary text must use the terminal's native default foreground (never hardcoded
+	// near-white #F8FAFC or near-black #0F172A/#1E293B), so it cannot become invisible
+	// on either dark or light backgrounds even if a terminal misreports its theme.
 	prevDark := lipgloss.HasDarkBackground()
 	prevProf := lipgloss.ColorProfile()
 	t.Cleanup(func() {
@@ -384,21 +388,42 @@ func TestLightAndDarkThemeSupport(t *testing.T) {
 
 	m := newTestTUIModel()
 	m.pickerOpen = true
+	m.blocks = append(m.blocks,
+		&transcriptBlock{Kind: blockUser, Text: "who are you?"},
+		&transcriptBlock{Kind: blockAnswer, Model: "deepseek/DeepSeek-V4.1-Flash-1214", Text: "I'm **DeepSeek V4.1** serving `go test -race`."},
+	)
 
+	for _, hex := range []string{"#FFFFFF", "#F8FAFC", "#E2E8F0", "#CBD5E1", "#0F172A"} {
+		if _, ok := tc(hex).(lipgloss.NoColor); !ok {
+			t.Fatalf("tc(%s) = %T, want lipgloss.NoColor", hex, tc(hex))
+		}
+	}
+
+	forbiddenNeutral := []string{"#FFFFFF", "#F8FAFC", "#E2E8F0", "#0F172A", "#020617", "#1E293B"}
+	for _, picker := range []bool{false, true} {
+		m.pickerOpen = picker
+		for _, dark := range []bool{false, true} {
+			lipgloss.SetHasDarkBackground(dark)
+			view := m.View()
+			for _, hex := range forbiddenNeutral {
+				seq := termenv.TrueColor.Color(hex).Sequence(false)
+				if strings.Contains(view, seq) {
+					t.Fatalf("picker=%v dark=%v leaked hardcoded neutral foreground %s (%s)", picker, dark, hex, seq)
+				}
+			}
+		}
+	}
+
+	// 3. Accents still adapt cleanly between light (#0284C7) and dark (#38BDF8).
 	lipgloss.SetHasDarkBackground(false)
-	lightView := m.View()
-	if strings.Contains(lightView, "38;2;248;250;252") {
-		t.Fatal("light theme leaked #F8FAFC (near-white) foreground onto light background")
+	lightSky := termenv.TrueColor.Color("#0284C7").Sequence(false)
+	if !strings.Contains(m.View(), lightSky) {
+		t.Fatalf("light theme missing #0284C7 (%s) accent", lightSky)
 	}
-	if !strings.Contains(lightView, "38;2;15;23;42") {
-		t.Fatal("light theme missing #0F172A dark ink foreground for primary text")
-	}
-
-	// 3. Dark theme preserves exact #F8FAFC primary foreground.
 	lipgloss.SetHasDarkBackground(true)
-	darkView := m.View()
-	if !strings.Contains(darkView, "38;2;248;250;252") {
-		t.Fatal("dark theme missing #F8FAFC primary foreground")
+	darkSky := termenv.TrueColor.Color("#38BDF8").Sequence(false)
+	if !strings.Contains(m.View(), darkSky) {
+		t.Fatalf("dark theme missing #38BDF8 (%s) accent", darkSky)
 	}
 
 	// 4. /theme switches theme live inside the TUI.

@@ -531,7 +531,7 @@ func (m *cliModel) renderComposer(w int) string {
 	prompt := lipgloss.NewStyle().Foreground(tc(cur.Color)).Bold(true).Render("❯ ")
 	focused := m.ready && !m.busy && !m.swapping && m.pendingApproval == nil && !m.pickerOpen && !m.modePickerOpen
 	cursorOn := (m.blinkTick/6)%2 == 0
-	cursorInv := lipgloss.NewStyle().Background(tc("#E2E8F0")).Foreground(tc("#0F172A"))
+	cursorInv := lipgloss.NewStyle().Reverse(true)
 
 	var inputView string
 	if m.input == "" {
@@ -585,7 +585,7 @@ func (m *cliModel) renderComposer(w int) string {
 					sb.WriteString(ghostStyle.Render(ghost))
 				}
 			} else if focused && cursorOn {
-				sb.WriteString(lipgloss.NewStyle().Background(tc("#E2E8F0")).Render(" "))
+				sb.WriteString(cursorInv.Render(" "))
 			} else {
 				sb.WriteString(" ")
 			}
@@ -736,7 +736,7 @@ func (m *cliModel) renderContextBlock(snap *contextSnapshot, w int) []string {
 		filled = barW
 	}
 	bar := lipgloss.NewStyle().Foreground(tc("#38BDF8")).Render(strings.Repeat("█", filled)) +
-		lipgloss.NewStyle().Foreground(tc("#1E293B")).Render(strings.Repeat("█", barW-filled))
+		lipgloss.NewStyle().Foreground(tc("#64748B")).Render(strings.Repeat("░", barW-filled))
 
 	truncStr := lipgloss.NewStyle().Foreground(tc("#22C55E")).Render("not truncated")
 	if snap.ContextTruncated {
